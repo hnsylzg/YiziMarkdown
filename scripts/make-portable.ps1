@@ -5,8 +5,8 @@
 .DESCRIPTION
     步骤：
       1. 把根目录**会进包的**文档同步到 src-tauri/（**打包实际读取的是 src-tauri 下那一份**）：
-         help.md / welcome.md / README.md 三份根文档，加 `docs/` 整树镜像（排除 `docs/changelog/`，
-         发布说明只走 GitHub Releases 与官网）。根 `changelog.md` 是开发日志，**不进包**
+         help.md / welcome.md / README.md 三份根文档，加 `docs/` 整树镜像（排除 `docs/changelog/`
+         与开发流程文档 `docs/superpowers/`；发布说明只走 GitHub Releases 与官网）。根 `changelog.md` 是开发日志，**不进包**
       2. 校验 release 版 exe 与全部 bundle 资源齐备
       3. 组装 .release_tmp/portable/YiziMarkdown-<版本>/ 并压缩为
          .release_tmp/YiziMarkdown_<版本>_x64-portable.zip
@@ -52,7 +52,7 @@ Write-Host "版本: $version" -ForegroundColor Cyan
 # ---- 1. 同步根目录文档到 src-tauri（打包读的是后者）----
 #      进包文档的口径（v0.3.5 起，与 scripts/check-docs.mjs 一致）：
 #        · 根三份文档：help.md / welcome.md / README.md（→ 小写 readme.md）
-#        · docs/ 整树镜像，排除 docs/changelog/（发布说明只走 GitHub Releases 与官网）
+#        · docs/ 整树镜像，排除 docs/changelog/ 与 docs/superpowers/（发布说明/开发流程不随包）
 #      根 changelog.md 是**开发日志，不进包**（全仓零引用）⇒ 不再有 src-tauri/changelog.md 副本
 $syncMap = @{
     'help.md'    = 'src-tauri/help.md'
@@ -72,7 +72,7 @@ foreach ($src in $syncMap.Keys) {
 # docs/ 整树镜像：复制缺的、覆盖旧的、删掉包里多出来的（残留的旧文件比缺文件更隐蔽）
 $docsSrc = 'docs'
 $docsDst = 'src-tauri/docs'
-$docsExclude = @('changelog')
+$docsExclude = @('changelog', 'superpowers')
 $sep = [IO.Path]::DirectorySeparatorChar
 $docsSrcRoot = (Resolve-Path $docsSrc).Path
 $docsDstRoot = (Resolve-Path $docsDst).Path

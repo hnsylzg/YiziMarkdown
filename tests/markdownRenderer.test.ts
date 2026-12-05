@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 
 import { ensureKatex, isKatexReady } from '../src/renderers/katex.ts'
 import { getMarkdownIt, renderMarkdown } from '../src/lib/markdownRenderer.ts'
+import { toggleTaskAtLine } from '../src/lib/taskList.ts'
 
 test('top-level blocks carry data-md-start/end ranges', () => {
   const html = renderMarkdown('# Title\n\nFirst paragraph\n\n- a\n- b\n\n```js\ncode\n```\n')
@@ -16,6 +17,28 @@ test('source ranges include front matter lines', () => {
   const html = renderMarkdown('---\ntitle: x\n---\n\n# T\n')
   assert.match(html, /<h1[^>]*data-md-start="5"[^>]*data-md-end="6"/)
   assert.match(html, /<h1[^>]*data-source-line="5"/)
+})
+
+test('fence range is absolute after front matter', () => {
+  const html = renderMarkdown('---\ntitle: x\n---\n\n```js\ncode\n```\n')
+  assert.match(html, /<pre[^>]*data-source-line="5"[^>]*data-md-start="5"[^>]*data-md-end="8"/)
+})
+
+test('tables, quotes, and indented code carry ranges', () => {
+  const html = renderMarkdown('> q\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n    code\n')
+  assert.match(html, /<blockquote[^>]*data-md-start="1"[^>]*data-md-end="2"/)
+  assert.match(html, /<table[^>]*data-md-start="3"[^>]*data-md-end="6"/)
+  assert.match(html, /<pre[^>]*data-md-start="7"[^>]*data-md-end="8"/)
+})
+
+test('BOM + front matter keeps absolute task lines', () => {
+  const content = '﻿---\ntitle: x\n---\n\n- [ ] a\n- [ ] b\n'
+  const html = renderMarkdown(content)
+  const lines = [...html.matchAll(/<li[^>]*data-source-line="(\d+)"/g)].map((m) => Number(m[1]))
+  assert.deepEqual(lines, [5, 6])
+  const next = toggleTaskAtLine(content, lines[0], true)
+  assert.ok(next?.includes('- [x] a'), 'first task should be checked')
+  assert.ok(next?.includes('- [ ] b'), 'second task should stay unchecked')
 })
 
 // 回归：KaTeX 是异步加载的，首次渲染可能早于插件就绪。旧实现只按插件扩展缓存

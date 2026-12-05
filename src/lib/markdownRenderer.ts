@@ -294,7 +294,9 @@ export function renderMarkdown(
   // 元信息块不参与预览渲染。解析统一在 lib/frontMatter.ts
   // （此前这里有一份与 slides.ts 规则不一致的内联正则）。
   // 兜底：把「##/ - / > 后面的 NBSP」规范化（不改正文中间的空格）
-  const normalized = normalizeMarkdownMarkers(content)
+  // BOM 会让 splitFrontMatter 的 range 与 body 差一个字符（scanLines 剥 BOM，slice 不剥）：
+  // 行号会整体 +1，点任务列表可能改到下一项。渲染入口统一剥 BOM 后再拆分。
+  const normalized = normalizeMarkdownMarkers(content).replace(/^\uFEFF/, '')
   const split = splitFrontMatter(normalized)
   // markdown-it 的 tok.map 是正文相对行号。数据属性必须换算回文档绝对行号，
   // 否则 front matter 之后的所有块（滚动同步、任务勾选、块编辑）都会偏移。

@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { canonicalRemotePath } from '../lib/remotePath.ts'
 import {
-  DEFAULT_EDITOR_LAYOUT, migrateViewMode, type EditorLayout,
+  DEFAULT_EDITOR_LAYOUT, layoutFromPersisted, type EditorLayout,
 } from '../lib/editorLayout.ts'
 import {
   createEditorStorage, isRecoverableFromDisk, META_KEY,
@@ -384,7 +384,7 @@ export const useEditorStore = create<EditorState>()(
             id: t.id, name: t.name, filePath: t.filePath,
             content: t.content ?? '',
             isSaved: t.isSaved, saveStatus,
-            layout: migrateViewMode((t as any).layout ?? (t as any).viewMode),
+            layout: layoutFromPersisted(t as any),
             remote: t.remote ?? undefined,
           }
         })

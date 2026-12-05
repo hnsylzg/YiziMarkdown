@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  DEFAULT_EDITOR_LAYOUT, migrateViewMode,
+  DEFAULT_EDITOR_LAYOUT, layoutFromPersisted, migrateViewMode,
   toggleSourcePane, toggleVisualPane, zenAllowedForLayout,
 } from '../src/lib/editorLayout.ts'
 
@@ -15,6 +15,13 @@ test('migrateViewMode maps legacy and current values', () => {
   assert.equal(migrateViewMode(undefined), 'visual')
   assert.equal(migrateViewMode('nonsense'), 'visual')
   assert.equal(DEFAULT_EDITOR_LAYOUT, 'visual')
+})
+
+test('layoutFromPersisted migrates persisted tab records', () => {
+  assert.equal(layoutFromPersisted({ layout: 'split' }), 'split')
+  assert.equal(layoutFromPersisted({ viewMode: 'edit' }), 'source')
+  assert.equal(layoutFromPersisted({ viewMode: 'preview' }), 'visual')
+  assert.equal(layoutFromPersisted({}), 'visual')
 })
 
 test('source toggle never hides both panes', () => {

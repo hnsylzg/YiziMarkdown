@@ -344,6 +344,9 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
   const [searchIndex, setSearchIndex] = useState<number>(-1)
   const { fontFamily, fontSize, lineHeight, currentTheme, showLineNumbers, wordWrap, spellCheck, liveAnimationMode, cursorStyle, mouseSpotlight, enabledPlugins, pluginConfigs } = useSettingsStore()
   const layout = externalLayout ?? 'visual'
+  // 长生命周期的闭包（初始化 effect / 无依赖 useCallback）读 ref，避免拿到初始布局。
+  const layoutRef = useRef<EditorLayout>('visual')
+  layoutRef.current = layout
   const [slashMenuVisible, setSlashMenuVisible] = useState(false)
   const [slashMenuCoords, setSlashMenuCoords] = useState({ left: 0, bottom: 0 })
   const [slashMenuQuery, setSlashMenuQuery] = useState('')
@@ -586,8 +589,17 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
     }
     if (savedLine == null) return
 
-    // 2. 等 DOM 更新后恢复到目标行（本来在顶部则跳过，见上面 atTop 的说明）
-    if (atTop) return
+    // 2. 本来就在顶部：新显示的栏也回到顶部，否则它会保留隐藏前的旧滚动位置。
+    //    已在位的那一栏不动（它本来就在顶部）。
+    if (atTop) {
+      syncGuardRef.current = true
+      const v = viewRef.current
+      const pv = previewScrollRef.current
+      if (prev === 'visual' && layout !== 'visual' && v) v.scrollDOM.scrollTop = 0
+      if (prev === 'source' && layout !== 'source' && pv) pv.scrollTop = 0
+      requestAnimationFrame(() => { syncGuardRef.current = false })
+      return
+    }
 
     setTimeout(() => {
       const v = viewRef.current
@@ -627,6 +639,19 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
     if (!view) return
     const id = requestAnimationFrame(() => view.requestMeasure())
     return () => cancelAnimationFrame(id)
+  }, [layout])
+
+  // 隐藏栏必须彻底退出键盘/辅助技术可达性：
+  // 只改宽度和 pointer-events 不够 —— 隐藏的 CodeMirror 仍可被 view.focus() 聚焦，
+  // 用户会在看不见光标的情况下继续改文档；隐藏预览里的 checkbox/链接也仍可 Tab 到。
+  useEffect(() => {
+    const source = editorRef.current
+    const preview = previewScrollRef.current
+    if (source) (source as HTMLElement & { inert: boolean }).inert = layout === 'visual'
+    if (preview) (preview as HTMLElement & { inert: boolean }).inert = layout === 'source'
+    const hidden = layout === 'visual' ? source : layout === 'source' ? preview : null
+    const active = document.activeElement as HTMLElement | null
+    if (hidden && active && hidden.contains(active)) active.blur()
   }, [layout])
 
   useImperativeHandle(ref, () => ({
@@ -735,7 +760,7 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
         changes: { from, to, insert: insertText },
         selection: { anchor: newFrom, head: newTo },
       })
-      view.focus()
+      if (layoutRef.current !== 'visual') view.focus()
     },
     insertHorizontalRule: () => {
       const view = viewRef.current
@@ -747,7 +772,7 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
         selection: { anchor: edit.caret },
         scrollIntoView: true,
       })
-      view.focus()
+      if (layoutRef.current !== 'visual') view.focus()
     },
     insertCodeBlock: () => {
       const view = viewRef.current
@@ -772,12 +797,14 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
           selection: { anchor: from + cursorOffset, head: from + cursorOffset },
         })
       }
-      view.focus()
+      if (layoutRef.current !== 'visual') view.focus()
     },
     insertFootnote: () => {
       const view = viewRef.current
       if (!view) return
       insertFootnoteAtView(view)
+      // 源码栏隐藏时，插入函数内部的 focus 不能把光标留在不可见的编辑器里。
+      if (layoutRef.current === 'visual') (document.activeElement as HTMLElement | null)?.blur()
     },
     toggleSearch: () => {
       setInternalSearchOpen(prev => !prev)
@@ -827,18 +854,18 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
       const view = viewRef.current
       if (view) {
         undo({ state: view.state, dispatch: view.dispatch })
-        view.focus()
+        if (layoutRef.current !== 'visual') view.focus()
       }
     },
     redo: () => {
       const view = viewRef.current
       if (view) {
         redo({ state: view.state, dispatch: view.dispatch })
-        view.focus()
+        if (layoutRef.current !== 'visual') view.focus()
       }
     },
     focus: () => {
-      viewRef.current?.focus()
+      if (layoutRef.current !== 'visual') viewRef.current?.focus()
     }
   }))
 
@@ -965,7 +992,7 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
         userEvent: 'input.paste',
         scrollIntoView: true,
       })
-      view.focus()
+      if (layoutRef.current !== 'visual') view.focus()
     }
 
     /** 剪贴板原始图片：本地文档进用户资源目录，云端文档进 <WebDAV 根>/assets/ */
@@ -1381,7 +1408,7 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
       case 'footnote': insertFootnoteAtView(view); break
     }
 
-    view.focus()
+    if (layoutRef.current !== 'visual') view.focus()
   }, [])
 
   const handleSlashMenuClose = useCallback(() => {
@@ -1440,7 +1467,7 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
         selection: { anchor: from + clipboard.length },
         scrollIntoView: true,
       })
-      view.focus()
+      if (layoutRef.current !== 'visual') view.focus()
       setSelToolbar((prev) => ({ ...prev, visible: false }))
     } catch (e) {
       console.error('[selection-toolbar] paste failed:', e)

@@ -35,6 +35,14 @@ export function migrateViewMode(value: unknown): EditorLayout {
   }
 }
 
+/**
+ * 持久化记录的布局迁移。`splitFrontMatter` 的 range 假定内容没有 BOM，
+ * 这里只处理布局字段；渲染层的 BOM 在 markdownRenderer 里统一剥掉。
+ */
+export function layoutFromPersisted(tab: { layout?: unknown; viewMode?: unknown }): EditorLayout {
+  return migrateViewMode(tab.layout ?? tab.viewMode)
+}
+
 /** 标签栏「源码」开关：只控制源码栏的显隐。 */
 export function toggleSourcePane(layout: EditorLayout): EditorLayout {
   if (layout === 'split') return 'visual'

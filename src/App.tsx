@@ -948,7 +948,11 @@ function App() {
     } else {
       zenAwakeRef.current = null
       setZenAwake(null)
-      window.setTimeout(() => editorRef.current?.focus(), 30)
+      window.setTimeout(() => {
+        const tab = useEditorStore.getState().currentTab()
+        // 可视化单栏时源码栏是隐藏的；不要把焦点还给不可见的 CodeMirror。
+        if ((tab?.layout ?? DEFAULT_EDITOR_LAYOUT) !== 'visual') editorRef.current?.focus()
+      }, 30)
     }
   }, [showToast, t])
 
