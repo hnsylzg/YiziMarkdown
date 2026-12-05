@@ -6,7 +6,7 @@ import { defaultHighlightStyle, syntaxHighlighting, indentOnInput, bracketMatchi
 import { defaultKeymap, history, historyKeymap, indentWithTab, undo, redo } from '@codemirror/commands'
 import { search, searchKeymap, highlightSelectionMatches, closeSearchPanel } from '@codemirror/search'
 import { autocompletion, completionKeymap } from '@codemirror/autocomplete'
-import { Search, X, Replace as ReplaceIcon, ChevronUp, ChevronDown } from 'lucide-react'
+import { Search, X, Replace as ReplaceIcon, ChevronUp, ChevronDown, Sparkles, Code } from 'lucide-react'
 import { languages } from '@codemirror/language-data'
 import { useSettingsStore } from '../stores/settingsStore'
 import { useEditorStore } from '../stores/editorStore'
@@ -339,6 +339,8 @@ function taskListEnter(view: EditorView): boolean {
 const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearchToggle, isSearchOpen: externalSearchOpen, layout: externalLayout, onCursorChange, onToast, themeRevision = 0 }, ref) => {
   const { t } = useI18n()
 
+  const sourcePaneRef = useRef<HTMLDivElement>(null)
+  const livePaneRef = useRef<HTMLDivElement>(null)
   const editorRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<EditorView | null>(null)
   // 可视化栏 = 旧实时编辑器（CodeMirror + live widgets）；源码栏与它各一份 EditorView。
@@ -539,8 +541,8 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
   // 只改宽度和 pointer-events 不够 —— 隐藏的 CodeMirror 仍可被 view.focus() 聚焦，
   // 用户会在看不见光标的情况下继续改文档。
   useEffect(() => {
-    const source = editorRef.current
-    const live = liveEditorRef.current
+    const source = sourcePaneRef.current
+    const live = livePaneRef.current
     if (source) (source as HTMLElement & { inert: boolean }).inert = layout === 'visual'
     if (live) (live as HTMLElement & { inert: boolean }).inert = layout === 'source'
     const hidden = layout === 'visual' ? source : layout === 'source' ? live : null
@@ -1502,23 +1504,60 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
     }
   }, [onToast])
 
+  /**
+   * 栏内“对方的开关”：
+   *   · 源码栏的按钮控制可视化栏：隐藏中 → 并排打开；已打开 → 收起可视化。
+   *   · 可视化栏的按钮控制源码栏，方向相反。
+   * 顶部三态控件仍是布局状态源，这里只做上下文快捷操作。
+   */
+  const toggleOtherPane = useCallback((pane: 'source' | 'visual') => {
+    const current = layoutRef.current
+    if (pane === 'source') {
+      useEditorStore.getState().updateLayout(current === 'split' ? 'source' : 'split')
+      activePaneRef.current = 'source'
+      requestAnimationFrame(() => viewRef.current?.focus())
+    } else {
+      useEditorStore.getState().updateLayout(current === 'split' ? 'visual' : 'split')
+      activePaneRef.current = 'visual'
+      requestAnimationFrame(() => liveViewRef.current?.focus())
+    }
+  }, [])
+
   return (
     <div className="editor-container h-full flex flex-col">
       <div className="flex-1 overflow-hidden flex relative">
         {/* 源码栏：永远挂载（折叠时只隐藏，不销毁）——撤销、搜索、块编辑都依赖它 */}
         <div
-          ref={editorRef}
-          data-animation={liveAnimationMode}
-          data-cursor={cursorStyle}
-          className="cm-editor-container"
+          ref={sourcePaneRef}
+          className="editor-pane"
           style={{
             flex: layout === 'split' ? '1 1 0%' : layout === 'source' ? '1 1 100%' : '0 0 0%',
+            minWidth: 0,
             minHeight: 0,
-            overflow: layout === 'visual' ? 'hidden' : 'visible',
+            overflow: 'hidden',
             width: layout === 'visual' ? 0 : undefined,
             pointerEvents: layout === 'visual' ? 'none' : 'auto',
           }}
-        />
+        >
+          <div
+            ref={editorRef}
+            data-animation={liveAnimationMode}
+            data-cursor={cursorStyle}
+            className="cm-editor-container"
+            style={{ width: '100%', height: '100%' }}
+          />
+          {layout !== 'visual' && (
+            <button
+              type="button"
+              className={`pane-switch-btn ${layout === 'split' ? 'is-on' : ''}`}
+              onClick={() => toggleOtherPane('source')}
+              title={`${t('tabbar.liveTitle')} · ${layout === 'split' ? t('common.close') : t('common.open')}`}
+              aria-pressed={layout === 'split'}
+            >
+              <Sparkles size={14} />
+            </button>
+          )}
+        </div>
         {/* 分割线 */}
         {layout === 'split' && <div style={{ width: 1, flexShrink: 0, background: 'var(--editor-border)' }} />}
         {/* 斜杠菜单 */}
@@ -1544,18 +1583,36 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
 
         {/* 可视化栏：旧实时编辑器（CodeMirror + live widgets）。永远挂载，折叠只隐藏。 */}
         <div
-          ref={liveEditorRef}
-          data-animation={liveAnimationMode}
-          data-cursor={cursorStyle}
-          className="cm-editor-container"
+          ref={livePaneRef}
+          className="editor-pane"
           style={{
             flex: layout === 'split' ? '1 1 0%' : layout === 'visual' ? '1 1 100%' : '0 0 0%',
+            minWidth: 0,
             minHeight: 0,
             overflow: 'hidden',
             width: layout === 'source' ? 0 : undefined,
             pointerEvents: layout === 'source' ? 'none' : 'auto',
           }}
-        />
+        >
+          <div
+            ref={liveEditorRef}
+            data-animation={liveAnimationMode}
+            data-cursor={cursorStyle}
+            className="cm-editor-container"
+            style={{ width: '100%', height: '100%' }}
+          />
+          {layout !== 'source' && (
+            <button
+              type="button"
+              className={`pane-switch-btn ${layout === 'split' ? 'is-on' : ''}`}
+              onClick={() => toggleOtherPane('visual')}
+              title={`${t('tabbar.sourceTitle')} · ${layout === 'split' ? t('common.close') : t('common.open')}`}
+              aria-pressed={layout === 'split'}
+            >
+              <Code size={14} />
+            </button>
+          )}
+        </div>
 
         {/* 导出 / DOCX 高亮仍读预览渲染：保留一份不可见的 PreviewPane。 */}
         <div

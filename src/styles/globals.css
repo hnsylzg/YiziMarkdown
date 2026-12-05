@@ -863,6 +863,53 @@ a {
    只有「加粗（高可见度）」档才启用主题色 I-beam（--cursor-bold）与自绘箭头
    （--cursor-arrow）；两者由 JS 读取当前主题 --editor-cursor 动态生成
    （明暗适配描边色），跟随主题变化刷新。 */
+/* 每栏右上角的“对方栏”开关：悬停 / 聚焦 / 键盘 focus 时才出现，不占正文布局。 */
+.editor-pane {
+  position: relative;
+}
+
+.pane-switch-btn {
+  position: absolute;
+  top: 10px;
+  right: 18px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--editor-border);
+  border-radius: var(--radius-sm, 6px);
+  background: color-mix(in srgb, var(--editor-surface) 82%, transparent);
+  color: var(--sidebar-text);
+  backdrop-filter: blur(6px);
+  cursor: pointer;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.15s, color 0.15s, background-color 0.15s, border-color 0.15s;
+}
+
+.editor-pane:hover .pane-switch-btn,
+.editor-pane:focus-within .pane-switch-btn,
+.pane-switch-btn:focus-visible {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+.pane-switch-btn:hover {
+  color: var(--editor-text);
+  background: var(--editor-hover);
+}
+
+.pane-switch-btn.is-on {
+  color: var(--editor-accent);
+  border-color: color-mix(in srgb, var(--editor-accent) 30%, var(--editor-border));
+  background: color-mix(in srgb, var(--editor-accent) 10%, var(--editor-surface));
+}
+
 .cm-editor-container[data-cursor='bold'],
 .cm-editor-container[data-cursor='bold'] .cm-content {
   cursor: var(--cursor-bold, text);
