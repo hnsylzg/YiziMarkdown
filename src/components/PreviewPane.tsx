@@ -294,14 +294,14 @@ function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, o
       const target = e.target as Element | null
       if (!target?.closest) return
       if (target.closest('.code-block-actions, .code-block-lang, .code-block-lang-input, .visual-code-source, a, input, textarea, button')) return
-      const block = target.closest<HTMLElement>('pre.hljs, .mermaid')
+      const block = target.closest<HTMLElement>('pre, .mermaid')
       const surface = surfaceRef.current
       if (!block || !surface || !surface.contains(block)) return
       const range = readBlockRange(block)
       if (!range) return
       const view = codeSourceAt(contentRef.current, range)
       if (!view) return
-      const blocks = Array.from(surface.querySelectorAll<HTMLElement>('pre.hljs, .mermaid'))
+      const blocks = Array.from(surface.querySelectorAll<HTMLElement>('pre, .mermaid'))
         .filter((el) => readBlockRange(el))
       const index = blocks.indexOf(block)
       if (index < 0) return
@@ -327,7 +327,7 @@ function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, o
   useEffect(() => {
     const surface = surfaceRef.current
     if (!surface || !codeSourceEdit || !onVisualCommit) return
-    const blocks = Array.from(surface.querySelectorAll<HTMLElement>('pre.hljs, .mermaid'))
+    const blocks = Array.from(surface.querySelectorAll<HTMLElement>('pre, .mermaid'))
       .filter((el) => readBlockRange(el))
     const block = blocks[codeSourceEdit.index]
     if (!block) return
@@ -824,7 +824,7 @@ function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, o
     if (!surface) return
     surface
       .querySelectorAll(
-        '.mermaid, .markdown-toc, .footnotes, .katex, .katex-block, .katex-display, [data-md-source], img, svg, input, .footnote-ref, .code-block-actions, .code-block-lang, .code-line-number, pre.hljs, .visual-code-source',
+        '.mermaid, .markdown-toc, .footnotes, .katex, .katex-block, .katex-display, [data-md-source], img, svg, input, .footnote-ref, .code-block-actions, .code-block-lang, .code-line-number, pre, .visual-code-source',
       )
       .forEach((el) => el.setAttribute('contenteditable', 'false'))
     // 顶层没有 data-md-start 的节点（原始 HTML 块、插件节点等）暂不支持可视化编辑：
