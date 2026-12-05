@@ -183,7 +183,10 @@ function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, o
         const next = contentRef.current.slice(0, change.from) + change.insert + contentRef.current.slice(change.to)
         contentRef.current = next
         lastVisualContentRef.current = next
-        if (change.structural) forceVisualRenderRef.current = true
+        if (change.structural) {
+          forceVisualRenderRef.current = true
+          if (change.caretBlock != null) pendingCaretRef.current = change.caretBlock
+        }
         activeBlockRef.current = { start: change.blockStart, end: change.blockEnd }
         commitRef.current?.(change)
       },

@@ -11,6 +11,7 @@
 import { blockLineOffsets, readBlockRange } from './previewSourceMap.ts'
 import { fromDom } from './visualTree.ts'
 import { serializeVisualBlock } from './visualMarkdownSerializer.ts'
+import { mergeBlockMarkdown, splitBlockMarkdown } from './visualEditModel.ts'
 
 export interface VisualCommit {
   from: number
@@ -20,6 +21,8 @@ export interface VisualCommit {
   blockEnd: number
   /** 提交后块的源码行数变了：可视化 DOM 需要重建（属性/行号会整体位移） */
   structural: boolean
+  /** 结构编辑后光标应落到的 1 基源码行（不填则保持原块） */
+  caretBlock?: number
 }
 
 export interface VisualEditorOptions {
@@ -57,6 +60,139 @@ export function createVisualEditor(opts: VisualEditorOptions): VisualEditorHandl
     const sel = window.getSelection()
     if (!sel || !sel.anchorNode) return null
     return blockFromNode(sel.anchorNode)
+  }
+
+  const isTextBlock = (el: Element | null): el is HTMLElement =>
+    !!el && /^(P|H[1-6])$/.test(el.tagName)
+
+  const adjacentTextBlock = (block: HTMLElement, dir: 'prev' | 'next'): HTMLElement | null => {
+    let el = dir === 'prev' ? block.previousElementSibling : block.nextElementSibling
+    while (el) {
+      if (isTextBlock(el) && el.hasAttribute('data-md-start')) return el
+      el = dir === 'prev' ? el.previousElementSibling : el.nextElementSibling
+    }
+    return null
+  }
+
+  const selectionText = (fromBlock: HTMLElement, toSelection: boolean): number => {
+    const sel = window.getSelection()
+    if (!sel || sel.rangeCount === 0 || !sel.anchorNode) return 0
+    const range = document.createRange()
+    range.selectNodeContents(fromBlock)
+    if (toSelection) range.setEnd(sel.anchorNode, sel.anchorOffset)
+    else range.setStart(sel.anchorNode, sel.anchorOffset)
+    return range.toString().length
+  }
+
+  /**
+   * 单行段落/标题的 Enter/Backspace/Delete。列表、引用、表格、代码块不在这里处理：
+   * 它们的顶层块不是 P/H*，交给后续任务或浏览器默认行为。
+   */
+  const handleStructuralInput = (e: InputEvent): boolean => {
+    const sel = window.getSelection()
+    if (!sel || sel.rangeCount === 0 || !sel.isCollapsed || !sel.anchorNode) return false
+    const block = blockFromNode(sel.anchorNode)
+    if (!isTextBlock(block)) return false
+    const range = readBlockRange(block)
+    if (!range) return false
+    const content = opts.getContent()
+    const offsets = blockLineOffsets(content, range)
+    if (!offsets) return false
+    const tree = fromDom(block)
+    if (!tree || tree.type !== 'element') return false
+    const markdown = serializeVisualBlock(tree)
+
+    if (e.inputType === 'insertParagraph') {
+      const textOffset = selectionText(block, true)
+      const [before, after] = splitBlockMarkdown(markdown, textOffset)
+      if (!before && !after) return false
+      e.preventDefault()
+
+      // 在最后一块末尾回车：源码里新增一个空行，但预览不会渲染空段落。
+      // 这里保留 DOM、手动补一个空 <p>，否则重建后没有可写的新段落。
+      if (!after.trim() && !block.nextElementSibling) {
+        const startLine = range.start + before.split('\n').length
+        opts.commit({
+          from: offsets.from,
+          to: offsets.to,
+          insert: `${before}\n\n`,
+          blockStart: range.start,
+          blockEnd: range.end,
+          structural: false,
+          caretBlock: startLine,
+        })
+        const empty = document.createElement('p')
+        empty.setAttribute('data-md-start', String(startLine))
+        empty.setAttribute('data-md-end', String(startLine + 1))
+        empty.appendChild(document.createElement('br'))
+        block.after(empty)
+        const caret = document.createRange()
+        caret.setStart(empty, 0)
+        caret.collapse(true)
+        const selection = window.getSelection()
+        selection?.removeAllRanges()
+        selection?.addRange(caret)
+        surface()?.focus()
+        return true
+      }
+
+      opts.commit({
+        from: offsets.from,
+        to: offsets.to,
+        insert: `${before}\n\n${after}`,
+        blockStart: range.start,
+        blockEnd: range.end,
+        structural: true,
+        caretBlock: range.start + before.split('\n').length + 1,
+      })
+      return true
+    }
+
+    if (e.inputType === 'deleteContentBackward') {
+      if (selectionText(block, true) > 0) return false
+      const prev = adjacentTextBlock(block, 'prev')
+      if (!prev) return false
+      const prevRange = readBlockRange(prev)
+      const prevTree = fromDom(prev)
+      if (!prevRange || !prevTree || prevTree.type !== 'element') return false
+      const combined = blockLineOffsets(content, { start: prevRange.start, end: range.end })
+      if (!combined) return false
+      e.preventDefault()
+      opts.commit({
+        from: combined.from,
+        to: combined.to,
+        insert: mergeBlockMarkdown(serializeVisualBlock(prevTree), markdown),
+        blockStart: prevRange.start,
+        blockEnd: range.end,
+        structural: true,
+        caretBlock: prevRange.start,
+      })
+      return true
+    }
+
+    if (e.inputType === 'deleteContentForward') {
+      if (selectionText(block, false) > 0) return false
+      const next = adjacentTextBlock(block, 'next')
+      if (!next) return false
+      const nextRange = readBlockRange(next)
+      const nextTree = fromDom(next)
+      if (!nextRange || !nextTree || nextTree.type !== 'element') return false
+      const combined = blockLineOffsets(content, { start: range.start, end: nextRange.end })
+      if (!combined) return false
+      e.preventDefault()
+      opts.commit({
+        from: combined.from,
+        to: combined.to,
+        insert: mergeBlockMarkdown(markdown, serializeVisualBlock(nextTree)),
+        blockStart: range.start,
+        blockEnd: nextRange.end,
+        structural: true,
+        caretBlock: range.start,
+      })
+      return true
+    }
+
+    return false
   }
 
   const commitBlock = (block = currentBlock()): boolean => {
@@ -102,6 +238,17 @@ export function createVisualEditor(opts: VisualEditorOptions): VisualEditorHandl
     commitBlock()
   }
 
+  const onBeforeInput = (e: Event): void => {
+    if (composing) return
+    const input = e as InputEvent
+    if (
+      input.inputType !== 'insertParagraph' &&
+      input.inputType !== 'deleteContentBackward' &&
+      input.inputType !== 'deleteContentForward'
+    ) return
+    handleStructuralInput(input)
+  }
+
   const onCompositionStart = (): void => {
     composing = true
   }
@@ -137,6 +284,7 @@ export function createVisualEditor(opts: VisualEditorOptions): VisualEditorHandl
       if (attached) return
       attached = true
       opts.root.addEventListener('input', onInput)
+      opts.root.addEventListener('beforeinput', onBeforeInput)
       opts.root.addEventListener('compositionstart', onCompositionStart)
       opts.root.addEventListener('compositionend', onCompositionEnd)
       opts.root.addEventListener('focusout', onFocusOut)
@@ -146,6 +294,7 @@ export function createVisualEditor(opts: VisualEditorOptions): VisualEditorHandl
       if (!attached) return
       attached = false
       opts.root.removeEventListener('input', onInput)
+      opts.root.removeEventListener('beforeinput', onBeforeInput)
       opts.root.removeEventListener('compositionstart', onCompositionStart)
       opts.root.removeEventListener('compositionend', onCompositionEnd)
       opts.root.removeEventListener('focusout', onFocusOut)
