@@ -3,7 +3,7 @@
  *
  * 编辑器只有两条编辑栏：
  *   · source — 源码栏（原始 Markdown + 行号）
- *   · visual — 可视化栏（预览渲染，可原位编辑）
+ *   · visual — 可视化栏（旧实时编辑内核，接近成品排版，可原位编辑）
  *
  * 三种布局：
  *   source（仅源码）、visual（仅可视化）、split（并列，等宽）。
@@ -16,7 +16,7 @@ export const DEFAULT_EDITOR_LAYOUT: EditorLayout = 'visual'
 
 /**
  * 旧版本的四种 viewMode 落到新布局。
- * `live` 与 `preview` 都升级为可视化栏（同一份预览渲染）；
+ * `live` 与 `preview` 都落到可视化栏（当前是实时编辑内核）；
  * 无法识别的值退回默认的可视化栏。
  */
 export function migrateViewMode(value: unknown): EditorLayout {

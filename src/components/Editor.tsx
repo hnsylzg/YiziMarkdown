@@ -28,9 +28,10 @@ import { planHorizontalRule } from '../lib/horizontalRule'
 import { frontMatterField, frontMatterLines } from '../lib/cm-frontmatter'
 import { headingFoldExtension } from '../lib/cm-heading-fold'
 import { slashMenuExtension, slashMenuState, showSlashMenu, hideSlashMenu, slashMenuAction } from '../lib/cm-slash-menu'
+import { liveEditExtension } from '../lib/cm-live-render'
+import { liveThemeChanged } from '../lib/cm-live-blocks'
 import { COLUMN_REGION_SNIPPET, COLUMN_REGION_CURSOR } from '../lib/slides'
 import { selectionToolbarExtension, type SelectionToolbarInfo } from '../lib/cm-selection-toolbar'
-import type { VisualCommit } from '../lib/visualEditorController'
 import SlashMenu from './SlashMenu'
 import SelectionToolbar from './SelectionToolbar'
 import PreviewPane from './PreviewPane'
@@ -180,10 +181,15 @@ interface EditorProps {
 
 
 
-function buildEditorTheme(fontFamily: string, fontSize: string, lineHeight: string, cursorStyle: 'text' | 'bold'): Extension {
-  // 源码栏使用「编辑器字体」；可视化栏是 PreviewPane 的预览渲染，用「预览字体」。
-  // 两者都由 App.tsx 从设置写入；这里保留设置值作为回退，避免变量缺失时字体塌掉。
-  const contentFont = `var(--font-editor, ${fontFamily})`
+function buildEditorTheme(
+  fontFamily: string,
+  fontSize: string,
+  lineHeight: string,
+  cursorStyle: 'text' | 'bold',
+  liveContent = false,
+): Extension {
+  // 源码栏用「编辑器字体」，实时编辑栏用「预览字体」；两者都由 App.tsx 写变量。
+  const contentFont = `var(--font-${liveContent ? 'preview' : 'editor'}, ${fontFamily})`
   return EditorView.theme({
     '&.cm-editor': {
       height: '100%',
@@ -335,6 +341,24 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
 
   const editorRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<EditorView | null>(null)
+  // 可视化栏 = 旧实时编辑器（CodeMirror + live widgets）；源码栏与它各一份 EditorView。
+  const liveEditorRef = useRef<HTMLDivElement>(null)
+  const liveViewRef = useRef<EditorView | null>(null)
+  const liveReadyRef = useRef(false)
+  const [liveReady, setLiveReady] = useState(false)
+  const exportPreviewRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (exportPreviewRef.current) {
+      (exportPreviewRef.current as HTMLElement & { inert: boolean }).inert = true
+    }
+  }, [])
+  const liveThemeCompartment = useRef(new Compartment()).current
+  const liveWrapCompartment = useRef(new Compartment()).current
+  const liveSpellCompartment = useRef(new Compartment()).current
+  // 外部内容同步到某个视图时，压住它的 onChange，避免把同步当成用户输入。
+  const applyingExternalRef = useRef(false)
+  // 分栏时工具栏/搜索/撤销应该作用在最后聚焦的那一栏。
+  const activePaneRef = useRef<'source' | 'visual'>('visual')
   const [internalSearchOpen, setInternalSearchOpen] = useState(false)
   const isSearchOpen = externalSearchOpen !== undefined ? externalSearchOpen : internalSearchOpen
   const [searchTerm, setSearchTerm] = useState('')
@@ -356,7 +380,6 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
   const lineWrappingCompartment = useRef(new Compartment()).current
   const themeCompartment = useRef(new Compartment()).current
   const spellCheckCompartment = useRef(new Compartment()).current
-  const previewScrollRef = useRef<HTMLDivElement>(null)
   const viewReadyRef = useRef(false)
   // 同步滚动：driver lock + guard
   const syncGuardRef = useRef(false)
@@ -368,8 +391,6 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
   const activeScrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   // 同步滚动 cleanup holders
   const scrollCleanupRef = useRef<(() => void) | null>(null)
-  const lastSyncedFromEditorRef = useRef('')
-  const syncingFromExternalRef = useRef(false)
   // 缓存大纲 items，仅在 content 变化时重算
   const outlineCacheRef = useRef<{ content: string; items: ReturnType<typeof computeOutlineItems> }>({ content: '', items: [] })
   const getOutlineItems = (text: string) => {
@@ -381,348 +402,172 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
     return cache.items
   }
 
-  // ---- 同步滚动辅助 ----
-  /** 获取预览面板中所有带 data-source-line 的元素，按行号排序 */
-  const getPreviewLines = useCallback((container: HTMLElement) => {
-    const nodes = container.querySelectorAll<HTMLElement>('[data-source-line]')
-    const list: Array<{ line: number; el: HTMLElement }> = []
-    for (const el of Array.from(nodes)) {
-      const n = Number(el.getAttribute('data-source-line') || '0')
-      if (n > 0) list.push({ line: n, el })
-    }
-    list.sort((a, b) => a.line - b.line)
-    return list
+  // ---- 两栏同步滚动 / 大纲跟随（source CM ↔ live CM） ----
+  // 两栏都是同一份文档的 CodeMirror：用「视口顶部行」对齐。
+  // 直接写 scrollTop（而不是 scrollIntoView）避免两栏行高不同时的反馈漂移。
+  const topLineOf = useCallback((view: EditorView): number => {
+    const block = view.lineBlockAtHeight(view.scrollDOM.scrollTop + 1)
+    return view.state.doc.lineAt(block.from).number
   }, [])
 
-  /** 二分查找：找到 list 中 line <= target 的最大项 */
-  const findNearestLine = useCallback((list: Array<{ line: number; el?: HTMLElement }>, target: number) => {
-    if (!list.length) return null
-    let lo = 0, hi = list.length - 1, best = list[0]
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1
-      if (list[mid].line <= target) { best = list[mid]; lo = mid + 1 }
-      else hi = mid - 1
-    }
-    return best
+  const scrollViewToLine = useCallback((view: EditorView, line: number): void => {
+    const safe = Math.max(1, Math.min(line, view.state.doc.lines))
+    const block = view.lineBlockAt(view.state.doc.line(safe).from)
+    view.scrollDOM.scrollTop = block.top
   }, [])
 
-  // ---- 统一同步滚动（借鉴 SoloMD driver-lock + data-source-line 方案） ----
-  // 绑定/解绑 scroll 事件，仅在 split 模式下激活
+  const reportOutlineAt = useCallback((view: EditorView, line: number) => {
+    const item = findOutlineByLine(getOutlineItems(view.state.doc.toString()), line)
+    useEditorStore.getState().setActiveHeadingId(item?.id ?? null)
+  }, [getOutlineItems])
+
+  // 分栏：滚一栏带动另一栏；两栏都是 CodeMirror，行号一一对应。
   useEffect(() => {
-    // 先清理旧的
     scrollCleanupRef.current?.()
-
-    if (layout !== 'split') {
+    if (layout !== 'split' || !liveReady) {
       scrollCleanupRef.current = null
       return
     }
+    const source = viewRef.current
+    const live = liveViewRef.current
+    if (!source || !live) { scrollCleanupRef.current = null; return }
+    const sourceScroll = source.scrollDOM
+    const liveScroll = live.scrollDOM
 
-    const view = viewRef.current
-    const editor = view?.scrollDOM ?? null
-    const preview = previewScrollRef.current
-    if (!editor || !preview) { scrollCleanupRef.current = null; return }
-
-    // ---- Driver lock：区分用户主动滚动 vs 程序同步 ----
     const intentEvents = ['wheel', 'pointerdown', 'touchstart', 'keydown'] as const
     const markActive = (which: 'editor' | 'preview') => {
       activeScrollPaneRef.current = which
-      // 用户主动滚动优先于大纲跳转的抑制窗口
       spySuppressUntilRef.current = 0
       if (activeScrollTimerRef.current) clearTimeout(activeScrollTimerRef.current)
       activeScrollTimerRef.current = setTimeout(() => { activeScrollPaneRef.current = null }, 250)
     }
-    const onEditorIntent = () => markActive('editor')
-    const onPreviewIntent = () => markActive('preview')
+    const onSourceIntent = () => markActive('editor')
+    const onLiveIntent = () => markActive('preview')
     for (const ev of intentEvents) {
-      editor.addEventListener(ev, onEditorIntent, { passive: true })
-      preview.addEventListener(ev, onPreviewIntent, { passive: true })
+      sourceScroll.addEventListener(ev, onSourceIntent, { passive: true })
+      liveScroll.addEventListener(ev, onLiveIntent, { passive: true })
     }
 
-    // ---- 编辑器 → 预览 ----
-    const onEditorScroll = () => {
+    const onSourceScroll = () => {
       if (syncGuardRef.current || activeScrollPaneRef.current === 'preview') return
       if (Date.now() < spySuppressUntilRef.current) return
-      const v = viewRef.current
-      if (!v) return
-      // 获取编辑器视口顶部 1/3 处的行号
-      const top = v.scrollDOM.scrollTop + v.scrollDOM.clientHeight / 3
-      const block = v.lineBlockAtHeight(top)
-      const currentLine = v.state.doc.lineAt(block.from).number
-      // 更新大纲高亮
-      const items = getOutlineItems(v.state.doc.toString())
-      const item = findOutlineByLine(items, currentLine)
-      useEditorStore.getState().setActiveHeadingId(item?.id ?? null)
-      // 同步预览
-      const previewLines = getPreviewLines(preview)
-      const entry = findNearestLine(previewLines, currentLine)
-      if (!entry) return
-      const elRect = entry.el!.getBoundingClientRect()
-      const wrapRect = preview.getBoundingClientRect()
+      const line = topLineOf(source)
+      reportOutlineAt(source, line)
       syncGuardRef.current = true
-      preview.scrollTop += elRect.top - wrapRect.top - preview.clientHeight / 3
+      scrollViewToLine(live, line)
       requestAnimationFrame(() => { syncGuardRef.current = false })
     }
-
-    // ---- 预览 → 编辑器 ----
-    const onPreviewScroll = () => {
+    const onLiveScroll = () => {
       if (syncGuardRef.current || activeScrollPaneRef.current === 'editor') return
       if (Date.now() < spySuppressUntilRef.current) return
-      const v = viewRef.current
-      if (!v) return
-      const wrapTop = preview.getBoundingClientRect().top
-      const threshold = wrapTop + preview.clientHeight / 3
-      // 找到预览视口 1/3 处对应的 source line
-      const previewLines = getPreviewLines(preview)
-      let targetLine: number | null = null
-      for (const { line, el } of previewLines) {
-        if (el.getBoundingClientRect().bottom >= threshold) { targetLine = line; break }
-      }
-      if (targetLine == null) return
-      // 更新大纲高亮
-      const items = getOutlineItems(v.state.doc.toString())
-      const item = findOutlineByLine(items, targetLine)
-      useEditorStore.getState().setActiveHeadingId(item?.id ?? null)
-      // 同步编辑器
-      const safe = Math.max(1, Math.min(targetLine, v.state.doc.lines))
-      const lineObj = v.state.doc.line(safe)
+      const line = topLineOf(live)
+      reportOutlineAt(live, line)
       syncGuardRef.current = true
-      v.dispatch({
-        effects: EditorView.scrollIntoView(lineObj.from, { y: 'start', yMargin: v.scrollDOM.clientHeight / 3 }),
-      })
+      scrollViewToLine(source, line)
       requestAnimationFrame(() => { syncGuardRef.current = false })
     }
+    sourceScroll.addEventListener('scroll', onSourceScroll, { passive: true })
+    liveScroll.addEventListener('scroll', onLiveScroll, { passive: true })
 
-    editor.addEventListener('scroll', onEditorScroll, { passive: true })
-    preview.addEventListener('scroll', onPreviewScroll, { passive: true })
-
-    // cleanup
     scrollCleanupRef.current = () => {
-      editor.removeEventListener('scroll', onEditorScroll)
-      preview.removeEventListener('scroll', onPreviewScroll)
+      sourceScroll.removeEventListener('scroll', onSourceScroll)
+      liveScroll.removeEventListener('scroll', onLiveScroll)
       for (const ev of intentEvents) {
-        editor.removeEventListener(ev, onEditorIntent)
-        preview.removeEventListener(ev, onPreviewIntent)
+        sourceScroll.removeEventListener(ev, onSourceIntent)
+        liveScroll.removeEventListener(ev, onLiveIntent)
       }
       if (activeScrollTimerRef.current) clearTimeout(activeScrollTimerRef.current)
     }
-  }, [layout, viewReadyRef.current, getPreviewLines, findNearestLine, getOutlineItems])
+  }, [layout, liveReady, topLineOf, scrollViewToLine, reportOutlineAt])
 
-  // ---- 单面板模式下的 scroll spy（大纲高亮） ----
+  // 单栏：大纲跟随当前栏滚动
   useEffect(() => {
     if (layout === 'split') return
-    // 源码栏：监听编辑器滚动
-    if (layout === 'source') {
-      const view = viewRef.current
-      if (!view) return
-      const scroller = view.scrollDOM
-      const onScroll = () => {
-        if (syncGuardRef.current) return
-        if (Date.now() < spySuppressUntilRef.current) return
-        const top = scroller.scrollTop + scroller.clientHeight / 3
-        const lineObj = view.lineBlockAtHeight(top)
-        const line = view.state.doc.lineAt(lineObj.from).number
-        const items = getOutlineItems(view.state.doc.toString())
-        const item = findOutlineByLine(items, line)
-        useEditorStore.getState().setActiveHeadingId(item?.id ?? null)
-      }
-      scroller.addEventListener('scroll', onScroll, { passive: true })
-      return () => scroller.removeEventListener('scroll', onScroll)
+    const view = layout === 'visual' ? liveViewRef.current : viewRef.current
+    if (!view) return
+    const scroller = view.scrollDOM
+    const onScroll = () => {
+      if (syncGuardRef.current) return
+      if (Date.now() < spySuppressUntilRef.current) return
+      reportOutlineAt(view, topLineOf(view))
     }
-    // 可视化栏：监听预览滚动
-    if (layout === 'visual') {
-      const container = previewScrollRef.current
-      if (!container) return
-      const onScroll = () => {
-        if (syncGuardRef.current) return
-        if (Date.now() < spySuppressUntilRef.current) return
-        const wrapTop = container.getBoundingClientRect().top
-        const threshold = wrapTop + container.clientHeight / 3
-        const headings = container.querySelectorAll('h1, h2, h3, h4, h5, h6')
-        let activeId: string | null = null
-        for (const el of headings) {
-          if (el.getBoundingClientRect().top <= threshold) { activeId = el.id } else break
-        }
-        useEditorStore.getState().setActiveHeadingId(activeId)
-      }
-      container.addEventListener('scroll', onScroll, { passive: true })
-      return () => container.removeEventListener('scroll', onScroll)
-    }
-  }, [layout, getOutlineItems])
+    scroller.addEventListener('scroll', onScroll, { passive: true })
+    return () => scroller.removeEventListener('scroll', onScroll)
+  }, [layout, liveReady, reportOutlineAt, topLineOf])
 
-  // ---- 布局切换定位（借鉴 SoloMD：保存 top line，恢复到同一行） ----
+  // 布局切换：保存视口 1/3 处的行号，把新显示的栏滚到同一行。
   const prevLayoutRef = useRef(layout)
   useEffect(() => {
     const prev = prevLayoutRef.current
     prevLayoutRef.current = layout
-    if (prev === layout) return
+    if (prev === layout || !liveReady) return
+    const source = viewRef.current
+    const live = liveViewRef.current
+    const prevView = prev === 'visual'
+      ? live
+      : prev === 'source'
+        ? source
+        : activePaneRef.current === 'visual' ? live : source
+    if (!prevView) return
+    const atTop = prevView.scrollDOM.scrollTop <= 1
+    const savedLine = atTop ? 1 : topLineOf(prevView)
 
-    const view = viewRef.current
-    const pvDom = previewScrollRef.current
-    if (!view) return
-
-    // 1. 从旧模式快照当前 top line
-    //
-    // 同时记录「是否本来就在顶部」—— 这一条很关键：
-    // 锚点补偿会把"顶部"换算成"某一行停在视口 1/3 处"，而两种模式的**顶部留白并不相同**
-    // （预览有 .editor-content 的 margin/padding，源码/实时里元信息还占着几行），
-    // 于是同一 source line 在两边的 y 不同 ⇒ 切模式后被被动下滚一段。
-    // 表现就是：明明在顶部，切过去元信息显示不全、预览专门设计的顶部留白被吃掉。
-    // 已经在顶部时**不做任何补偿**（新模式本身就从顶部开始）。
-    let savedLine: number | null = null
-    let atTop = false
-    if (prev === 'visual') {
-      // 从预览快照：找视口顶部 1/3 处的 source-line
-      if (pvDom) {
-        atTop = pvDom.scrollTop <= 1
-        const wrapTop = pvDom.getBoundingClientRect().top
-        const threshold = wrapTop + pvDom.clientHeight / 3
-        const list = getPreviewLines(pvDom)
-        for (const { line, el } of list) {
-          if (el.getBoundingClientRect().bottom >= threshold) { savedLine = line; break }
-        }
-      }
-    } else {
-      // 从编辑器快照：视口顶部 1/3 处的行号
-      atTop = view.scrollDOM.scrollTop <= 1
-      const top = view.scrollDOM.scrollTop + view.scrollDOM.clientHeight / 3
-      const block = view.lineBlockAtHeight(top)
-      savedLine = view.state.doc.lineAt(block.from).number
+    // 只定位**新显示**的栏；从分栏切回单栏时另一栏本来就在原位，不能再滚一次。
+    const sourceWasVisible = prev !== 'visual'
+    const liveWasVisible = prev !== 'source'
+    const sourceVisible = layout !== 'visual'
+    const liveVisible = layout !== 'source'
+    const applyTo = (view: EditorView | null) => {
+      if (!view) return
+      if (atTop) view.scrollDOM.scrollTop = 0
+      else scrollViewToLine(view, savedLine)
     }
-    if (savedLine == null) return
-
-    // 2. 本来就在顶部：新显示的栏也回到顶部，否则它会保留隐藏前的旧滚动位置。
-    //    已在位的那一栏不动（它本来就在顶部）。
-    if (atTop) {
-      syncGuardRef.current = true
-      const v = viewRef.current
-      const pv = previewScrollRef.current
-      if (prev === 'visual' && layout !== 'visual' && v) v.scrollDOM.scrollTop = 0
-      if (prev === 'source' && layout !== 'source' && pv) pv.scrollTop = 0
-      requestAnimationFrame(() => { syncGuardRef.current = false })
-      return
-    }
-
-    setTimeout(() => {
-      const v = viewRef.current
-      const pv = previewScrollRef.current
-      if (!v) return
-
-      syncGuardRef.current = true
-
-      // 恢复到源码栏
-      if (layout !== 'visual') {
-        const safe = Math.max(1, Math.min(savedLine, v.state.doc.lines))
-        const lineObj = v.state.doc.line(safe)
-        v.dispatch({
-          effects: EditorView.scrollIntoView(lineObj.from, { y: 'start', yMargin: v.scrollDOM.clientHeight / 3 }),
-        })
-      }
-      // 恢复到可视化栏
-      if (layout !== 'source') {
-        if (pv) {
-          const list = getPreviewLines(pv)
-          const entry = findNearestLine(list, savedLine)
-          if (entry) {
-            const elRect = entry.el!.getBoundingClientRect()
-            const wrapRect = pv.getBoundingClientRect()
-            pv.scrollTop += elRect.top - wrapRect.top - pv.clientHeight / 3
-          }
-        }
-      }
-
-      requestAnimationFrame(() => { syncGuardRef.current = false })
-    }, 100)
-  }, [layout, getPreviewLines, findNearestLine])
-
-  // 可视化栏的块编辑提交：写回权威源码视图（不进入 CM 历史；可视化栏自己负责撤销）。
-  const handleVisualCommit = useCallback((change: VisualCommit) => {
-    const view = viewRef.current
-    if (!view) return
-    const len = view.state.doc.length
-    const from = Math.max(0, Math.min(change.from, len))
-    const to = Math.max(from, Math.min(change.to, len))
-    if (from === to && change.insert === '') return
-    view.dispatch({
-      changes: { from, to, insert: change.insert },
-      annotations: Transaction.addToHistory.of(false),
-    })
-  }, [])
-
-  // 可视化撤销/重做：整篇恢复（不进入 CM 历史；可视化栏自己的栈负责顺序）。
-  const handleVisualRestore = useCallback((nextContent: string) => {
-    const view = viewRef.current
-    if (!view) return
-    view.dispatch({
-      changes: { from: 0, to: view.state.doc.length, insert: nextContent },
-      annotations: Transaction.addToHistory.of(false),
-    })
-  }, [])
+    syncGuardRef.current = true
+    if (sourceVisible && !sourceWasVisible) applyTo(source)
+    if (liveVisible && !liveWasVisible) applyTo(live)
+    requestAnimationFrame(() => { syncGuardRef.current = false })
+  }, [layout, liveReady, topLineOf, scrollViewToLine])
 
   // 布局切换后 CodeMirror 的宽度从 0 恢复到可见：下一帧重测一次，避免点击坐标/滚动沿用隐藏时的尺寸。
   useEffect(() => {
-    const view = viewRef.current
-    if (!view) return
-    const id = requestAnimationFrame(() => view.requestMeasure())
-    return () => cancelAnimationFrame(id)
+    const views = [viewRef.current, liveViewRef.current].filter((v): v is EditorView => !!v)
+    const ids = views.map((v) => requestAnimationFrame(() => v.requestMeasure()))
+    return () => ids.forEach((id) => cancelAnimationFrame(id))
   }, [layout])
 
   // 隐藏栏必须彻底退出键盘/辅助技术可达性：
   // 只改宽度和 pointer-events 不够 —— 隐藏的 CodeMirror 仍可被 view.focus() 聚焦，
-  // 用户会在看不见光标的情况下继续改文档；隐藏预览里的 checkbox/链接也仍可 Tab 到。
+  // 用户会在看不见光标的情况下继续改文档。
   useEffect(() => {
     const source = editorRef.current
-    const preview = previewScrollRef.current
+    const live = liveEditorRef.current
     if (source) (source as HTMLElement & { inert: boolean }).inert = layout === 'visual'
-    if (preview) (preview as HTMLElement & { inert: boolean }).inert = layout === 'source'
-    const hidden = layout === 'visual' ? source : layout === 'source' ? preview : null
+    if (live) (live as HTMLElement & { inert: boolean }).inert = layout === 'source'
+    const hidden = layout === 'visual' ? source : layout === 'source' ? live : null
     const active = document.activeElement as HTMLElement | null
     if (hidden && active && hidden.contains(active)) active.blur()
+    if (layout === 'visual') activePaneRef.current = 'visual'
+    else if (layout === 'source') activePaneRef.current = 'source'
   }, [layout])
+
+  /** 当前应该接收工具栏 / 搜索 / 撤销的视图（分栏时看最后聚焦的一栏）。 */
+  const activeView = useCallback((): EditorView | null => {
+    const currentLayout = layoutRef.current
+    if (currentLayout === 'source') return viewRef.current
+    if (currentLayout === 'visual') return liveViewRef.current ?? viewRef.current
+    return activePaneRef.current === 'visual'
+      ? (liveViewRef.current ?? viewRef.current)
+      : (viewRef.current ?? liveViewRef.current)
+  }, [])
 
   useImperativeHandle(ref, () => ({
     replaceContent: (markdown: string) => {
-      const view = viewRef.current
-      if (!view) return
-      const current = view.state.doc.toString()
-      if (current === markdown) return
-      const head = Math.min(view.state.selection.main.head, markdown.length)
-      lastSyncedFromEditorRef.current = markdown
-      syncingFromExternalRef.current = true
-      view.dispatch({
-        changes: { from: 0, to: current.length, insert: markdown },
-        selection: { anchor: head },
-        // 路径重写是保存流程的副作用，不应进入撤销历史（否则撤销后会退回绝对路径）
-        annotations: Transaction.addToHistory.of(false),
-      })
-      syncingFromExternalRef.current = false
+      for (const target of [viewRef.current, liveViewRef.current]) {
+        if (target) syncViewToContent(target, markdown)
+      }
     },
     insertMarkdown: (markdown: string, mode?: 'wrap' | 'prefix' | 'ordered' | 'link' | 'tag' | 'block') => {
-      // 可视化栏有选区时，行内格式直接作用在渲染 DOM 上，再由控制器写回 Markdown；
-      // 块级格式（标题/列表/引用等）仍走源码栏。
-      const surface = document.querySelector<HTMLElement>('.editor-content[data-visual-surface]')
-      const sel = window.getSelection()
-      const anchor = sel?.anchorNode ?? null
-      if (mode === 'wrap' && surface && sel && !sel.isCollapsed && anchor && surface.contains(anchor)) {
-        if (markdown === '`') {
-          const range = sel.getRangeAt(0)
-          const code = document.createElement('code')
-          code.appendChild(range.extractContents())
-          range.insertNode(code)
-          sel.removeAllRanges()
-          const next = document.createRange()
-          next.selectNodeContents(code)
-          sel.addRange(next)
-          surface.dispatchEvent(new InputEvent('input', { bubbles: true }))
-          return
-        }
-        const command = markdown === '**' ? 'bold' : markdown === '*' ? 'italic' : markdown === '~~' ? 'strikeThrough' : null
-        if (command) {
-          document.execCommand(command)
-          surface.dispatchEvent(new InputEvent('input', { bubbles: true }))
-          return
-        }
-      }
-      const view = viewRef.current
+      const view = activeView()
       if (!view) return
       const { from, to } = view.state.selection.main
       const selectedText = view.state.sliceDoc(from, to)
@@ -813,7 +658,7 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
       if (layoutRef.current !== 'visual') view.focus()
     },
     insertHorizontalRule: () => {
-      const view = viewRef.current
+      const view = activeView()
       if (!view) return
       // 按行计算（而不是往光标处硬塞 '\n---\n'），避免多出空段 / 把上一行变成 setext 标题
       const edit = planHorizontalRule(view.state.doc.toString(), view.state.selection.main.head)
@@ -822,10 +667,10 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
         selection: { anchor: edit.caret },
         scrollIntoView: true,
       })
-      if (layoutRef.current !== 'visual') view.focus()
+      view.focus()
     },
     insertCodeBlock: () => {
-      const view = viewRef.current
+      const view = activeView()
       if (!view) return
       const { from, to } = view.state.selection.main
       // 有选中内容：用代码块包裹（而不是替换掉）。
@@ -847,14 +692,12 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
           selection: { anchor: from + cursorOffset, head: from + cursorOffset },
         })
       }
-      if (layoutRef.current !== 'visual') view.focus()
+      view.focus()
     },
     insertFootnote: () => {
-      const view = viewRef.current
+      const view = activeView()
       if (!view) return
       insertFootnoteAtView(view)
-      // 源码栏隐藏时，插入函数内部的 focus 不能把光标留在不可见的编辑器里。
-      if (layoutRef.current === 'visual') (document.activeElement as HTMLElement | null)?.blur()
     },
     toggleSearch: () => {
       setInternalSearchOpen(prev => !prev)
@@ -865,59 +708,160 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
       // 若只靠 scroll 事件，高亮会停在目标的上一条（本次要修的就是这个）。
       spySuppressUntilRef.current = Date.now() + 700
       useEditorStore.getState().setActiveHeadingId(id)
-      const view = viewRef.current
       syncGuardRef.current = true
-      // 源码栏跳到对应行；可视化单栏时不抢焦点（源码栏是隐藏的）
-      if (view) {
-        const doc = view.state.doc
+      const scrollToLine = (target: EditorView, select: boolean) => {
+        const doc = target.state.doc
         const lineNum = Math.max(1, Math.min(line, doc.lines))
         const lineObj = doc.line(lineNum)
-        view.dispatch({
-          selection: { anchor: lineObj.from },
+        target.dispatch({
+          ...(select ? { selection: { anchor: lineObj.from } } : {}),
           effects: EditorView.scrollIntoView(lineObj.from, { y: 'center' }),
         })
-        if (layout !== 'visual') view.focus()
       }
-      // 可视化栏同时滚到对应标题
-      if (layout !== 'source') {
-        const el = document.getElementById(id)
-        const pvDom = previewScrollRef.current
-        if (el && pvDom) {
-          const pvRect = pvDom.getBoundingClientRect()
-          const elRect = el.getBoundingClientRect()
-          const offset = elRect.top - pvRect.top + pvDom.scrollTop - pvDom.clientHeight / 2 + elRect.height / 2
-          pvDom.scrollTo({ top: Math.max(0, offset) })
-        }
+      const target = activeView()
+      if (target) {
+        scrollToLine(target, true)
+        target.focus()
+      }
+      // 分栏时另一栏也滚到同一行；单栏布局下另一栏是隐藏的，不必动
+      if (layout === 'split') {
+        const other = target === viewRef.current ? liveViewRef.current : viewRef.current
+        if (other) scrollToLine(other, false)
       }
       requestAnimationFrame(() => { syncGuardRef.current = false })
-      // 更新大纲高亮
       useEditorStore.getState().setActiveHeadingId(id)
     },
-    getScrollDoms: () => {
-      const view = viewRef.current
-      return {
-        editor: view?.scrollDOM ?? null,
-        preview: previewScrollRef.current ?? null,
-      }
-    },
+    getScrollDoms: () => ({
+      editor: viewRef.current?.scrollDOM ?? null,
+      preview: liveViewRef.current?.scrollDOM ?? null,
+    }),
     undo: () => {
-      const view = viewRef.current
+      const view = activeView()
       if (view) {
         undo({ state: view.state, dispatch: view.dispatch })
-        if (layoutRef.current !== 'visual') view.focus()
+        view.focus()
       }
     },
     redo: () => {
-      const view = viewRef.current
+      const view = activeView()
       if (view) {
         redo({ state: view.state, dispatch: view.dispatch })
-        if (layoutRef.current !== 'visual') view.focus()
+        view.focus()
       }
     },
     focus: () => {
-      if (layoutRef.current !== 'visual') viewRef.current?.focus()
+      activeView()?.focus()
     }
   }))
+
+  /**
+   * 富文本 / 图片粘贴：源码栏与实时栏共用同一套转换。
+   * 捕获阶段执行；普通纯文本交给 CodeMirror 自己处理。
+   */
+  const handleEditorPaste = useCallback((view: EditorView, e: ClipboardEvent) => {
+    const cd = e.clipboardData
+    if (!cd) return
+    const target = e.target as Node | null
+    if (target && !view.contentDOM.contains(target)) return
+
+    const insertAtCursor = (markdown: string) => {
+      const { from, to } = view.state.selection.main
+      const insertAt = Math.min(from, view.state.doc.length)
+      const removeTo = Math.min(to, view.state.doc.length)
+      const insert = planPasteInsert(view.state.doc.toString(), insertAt, removeTo, markdown)
+      if (!insert) return
+      const trailingNewlines = insert.length - insert.replace(/\n+$/g, '').length
+      const caret = insertAt + insert.length - trailingNewlines
+      view.dispatch({
+        changes: { from: insertAt, to: removeTo, insert },
+        selection: { anchor: caret },
+        userEvent: 'input.paste',
+        scrollIntoView: true,
+      })
+      view.focus()
+    }
+
+    const pasteImageFiles = async (files: File[]) => {
+      const tab = useEditorStore.getState().currentTab()
+      const docPath = tab?.filePath ?? null
+      const settings = useSettingsStore.getState()
+      const saveMode = tab?.remote ? 'cloud' : 'assets'
+      const cloud = tab?.remote
+        ? { baseUrl: settings.webdavBaseUrl, remotePath: tab.remote.path, remoteRoot: settings.webdavRootPath }
+        : undefined
+      const parts: string[] = []
+      let failed = 0
+      let tooLarge = false
+
+      for (const file of files.slice(0, 20)) {
+        if (file.size > PASTED_IMAGE_MAX_BYTES) {
+          tooLarge = true
+          continue
+        }
+        try {
+          const base64 = await readFileAsBase64(file)
+          const saved = await savePastedImage(docPath, base64, saveMode, cloud)
+          parts.push(imageMarkdownRef(saved.markdownRef, imageAltFromFile(file)))
+        } catch (err) {
+          if (isImageTooLargeError(err)) tooLarge = true
+          else failed++
+          console.error('[paste-image] failed:', err)
+        }
+      }
+
+      if (parts.length) insertAtCursor(parts.join('\n\n'))
+      if (tooLarge) {
+        onToast?.(translate(getCurrentLang(), 'editor.imageTooLarge', { mb: PASTED_IMAGE_MAX_BYTES / 1024 / 1024 }))
+      } else if (failed) {
+        onToast?.(translate(getCurrentLang(), 'editor.imagePasteFailed'))
+      }
+    }
+
+    const imageFiles = collectClipboardImages(cd)
+    if (imageFiles.length) {
+      e.preventDefault()
+      e.stopPropagation()
+      void pasteImageFiles(imageFiles)
+      return
+    }
+
+    let html = ''
+    let plain = ''
+    try {
+      html = cd.getData('text/html') || ''
+      plain = cd.getData('text/plain') || ''
+    } catch {
+      return
+    }
+
+    const decision = decideClipboardPaste(html, plain)
+    if (!decision.intercept) return
+
+    e.preventDefault()
+    e.stopPropagation()
+
+    const run = async (text: string) => {
+      let md = text
+      if (md.includes(LOCAL_IMAGE_PREFIX) || /data:image\//i.test(md)) {
+        const tab = useEditorStore.getState().currentTab()
+        const docPath = tab?.filePath ?? null
+        const settings = useSettingsStore.getState()
+        const saveMode = tab?.remote ? 'cloud' : 'assets'
+        const cloud = tab?.remote
+          ? { baseUrl: settings.webdavBaseUrl, remotePath: tab.remote.path, remoteRoot: settings.webdavRootPath }
+          : undefined
+        md = await materializePastedImages(md, {
+          importLocalFile: async (fileUrl) => (await importImageFile(docPath, fileUrl, saveMode, cloud)).markdownRef,
+          saveDataImage: async (base64) => (await savePastedImage(docPath, base64, saveMode, cloud)).markdownRef,
+        })
+      }
+      insertAtCursor(md)
+    }
+
+    void run(decision.text).catch(() => {
+      /* 读取本地图片失败或视图已销毁：静默放弃这次转换，不弹错误 */
+    })
+  }, [onToast])
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -995,16 +939,19 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
       ]),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
-            // 外部同步（切换Tab/打开文件）触发的dispatch，跳过onChange避免误标为未保存
-            if (syncingFromExternalRef.current) return
+            // 外部同步（切换Tab/打开文件/另一栏输入）触发的dispatch，跳过onChange
+            if (applyingExternalRef.current) return
             const newContent = update.state.doc.toString()
-            lastSyncedFromEditorRef.current = newContent
             onChange(newContent)
             // 输入法可能把「## 后的空格」写成 U+00A0（NBSP）：等这次 update 结束后修成 ASCII 空格，
             // 否则标题/列表在预览与实时模式下都不渲染（CommonMark 只认空格/制表符）
             scheduleMarkerNbspFix(update.view)
           }
-          if (update.selectionSet && onCursorChange) {
+          if (
+            update.selectionSet && onCursorChange &&
+            (layoutRef.current === 'source' ||
+              (layoutRef.current === 'split' && activePaneRef.current === 'source'))
+          ) {
             const pos = update.state.selection.main.head
             const line = update.state.doc.lineAt(pos)
             onCursorChange({ line: line.number, column: pos - line.from + 1 })
@@ -1020,127 +967,11 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
 
     viewRef.current = view
     viewReadyRef.current = true
-    lastSyncedFromEditorRef.current = content
+    const onSourceFocus = () => { activePaneRef.current = 'source' }
+    view.dom.addEventListener('focusin', onSourceFocus)
     scheduleMarkerNbspFix(view)
 
-    // DOM paste（**捕获阶段**）：富文本来源（网页 / Word / Google Docs…）统一在内存里转成 Markdown。
-    // 必须是捕获阶段：CodeMirror 的 paste 观察器绑在 contentDOM 上，先执行会先把 text/plain
-    // 原样插进去；在冒泡阶段再 preventDefault 已经晚了，结果就是「纯文本 + Markdown」两段粘连。
-    // 原始图片（截图 / 资源管理器复制的图片文件）优先级最高：落盘成文件后插入相对路径。
-    const insertAtCursor = (markdown: string) => {
-      const { from, to } = view.state.selection.main
-      const insertAt = Math.min(from, view.state.doc.length)
-      const removeTo = Math.min(to, view.state.doc.length)
-      const insert = planPasteInsert(view.state.doc.toString(), insertAt, removeTo, markdown)
-      if (!insert) return
-      // 光标落在插入内容的末尾，但不越过末尾自动补出的空行
-      const trailingNewlines = insert.length - insert.replace(/\n+$/g, '').length
-      const caret = insertAt + insert.length - trailingNewlines
-      view.dispatch({
-        changes: { from: insertAt, to: removeTo, insert },
-        selection: { anchor: caret },
-        userEvent: 'input.paste',
-        scrollIntoView: true,
-      })
-      if (layoutRef.current !== 'visual') view.focus()
-    }
-
-    /** 剪贴板原始图片：本地文档进用户资源目录，云端文档进 <WebDAV 根>/assets/ */
-    const pasteImageFiles = async (files: File[]) => {
-      const tab = useEditorStore.getState().currentTab()
-      const docPath = tab?.filePath ?? null
-      // 本地文档统一写 ~/Documents/yizimarkdown/assets/（绝对路径，不侵入项目目录）；
-      // 云端文档统一写 <WebDAV 根>/assets/（相对引用，所有云端文档共享一个目录）
-      const settings = useSettingsStore.getState()
-      const saveMode = tab?.remote ? 'cloud' : 'assets'
-      const cloud = tab?.remote
-        ? { baseUrl: settings.webdavBaseUrl, remotePath: tab.remote.path, remoteRoot: settings.webdavRootPath }
-        : undefined
-      const parts: string[] = []
-      let failed = 0
-      let tooLarge = false
-
-      for (const file of files.slice(0, 20)) {
-        if (file.size > PASTED_IMAGE_MAX_BYTES) {
-          tooLarge = true
-          continue
-        }
-        try {
-          const base64 = await readFileAsBase64(file)
-          const saved = await savePastedImage(docPath, base64, saveMode, cloud)
-          parts.push(imageMarkdownRef(saved.markdownRef, imageAltFromFile(file)))
-        } catch (err) {
-          if (isImageTooLargeError(err)) tooLarge = true
-          else failed++
-          console.error('[paste-image] failed:', err)
-        }
-      }
-
-      if (parts.length) insertAtCursor(parts.join('\n\n'))
-      if (tooLarge) {
-        onToast?.(translate(getCurrentLang(), 'editor.imageTooLarge', { mb: PASTED_IMAGE_MAX_BYTES / 1024 / 1024 }))
-      } else if (failed) {
-        onToast?.(translate(getCurrentLang(), 'editor.imagePasteFailed'))
-      }
-    }
-
-    const onPaste = (e: ClipboardEvent) => {
-      const cd = e.clipboardData
-      if (!cd) return
-      const target = e.target as Node | null
-      if (target && !view.contentDOM.contains(target)) return
-
-      // 原始图片优先：截图 / 复制的图片文件。此时 HTML/纯文本里通常只有临时 blob，
-      // 先落盘才能保证文档里是可长期访问的本地文件。
-      const imageFiles = collectClipboardImages(cd)
-      if (imageFiles.length) {
-        e.preventDefault()
-        e.stopPropagation()
-        void pasteImageFiles(imageFiles)
-        return
-      }
-
-      let html = ''
-      let plain = ''
-      try {
-        html = cd.getData('text/html') || ''
-        plain = cd.getData('text/plain') || ''
-      } catch {
-        return
-      }
-
-      const decision = decideClipboardPaste(html, plain)
-      if (!decision.intercept) return
-
-      // 同步阻止默认粘贴：CM 的 paste 观察器不能再插入 text/plain。
-      e.preventDefault()
-      e.stopPropagation()
-
-      const run = async (text: string) => {
-        let md = text
-        // 富文本里的图片也要落盘：
-        //   · Word / WPS 的 file:// 临时图
-        //   · 网页 / HTML 里的 data:image 内嵌图（避免文档里塞巨大 base64）
-        if (md.includes(LOCAL_IMAGE_PREFIX) || /data:image\//i.test(md)) {
-          const tab = useEditorStore.getState().currentTab()
-          const docPath = tab?.filePath ?? null
-          const settings = useSettingsStore.getState()
-          const saveMode = tab?.remote ? 'cloud' : 'assets'
-          const cloud = tab?.remote
-            ? { baseUrl: settings.webdavBaseUrl, remotePath: tab.remote.path, remoteRoot: settings.webdavRootPath }
-            : undefined
-          md = await materializePastedImages(md, {
-            importLocalFile: async (fileUrl) => (await importImageFile(docPath, fileUrl, saveMode, cloud)).markdownRef,
-            saveDataImage: async (base64) => (await savePastedImage(docPath, base64, saveMode, cloud)).markdownRef,
-          })
-        }
-        insertAtCursor(md)
-      }
-
-      void run(decision.text).catch(() => {
-        /* 读取本地图片失败或视图已销毁：静默放弃这次转换，不弹错误 */
-      })
-    }
+    const onPaste = (e: ClipboardEvent) => handleEditorPaste(view, e)
     view.dom.addEventListener('paste', onPaste, true)
 
     // StateField 自动关闭菜单 → 同步 React state
@@ -1162,11 +993,172 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
 
     return () => {
       view.dom.removeEventListener('paste', onPaste, true)
+      view.dom.removeEventListener('focusin', onSourceFocus)
       editorRef.current?.removeEventListener('slash-menu-update', onSlashMenuUpdate)
       editorRef.current?.removeEventListener('slash-menu-close', onSlashMenuClose)
       view.destroy()
       viewReadyRef.current = false
       viewRef.current = null
+    }
+  }, [])
+
+  /**
+   * 把 store 的权威正文同步到一个 EditorView。
+   * 只替换真正变化的公共前后缀，避免整篇替换导致另一栏滚动/选区跳动；
+   * 外部同步不进入该视图的撤销历史，也不触发 onChange 形成回环。
+   */
+  const syncViewToContent = useCallback((view: EditorView, next: string) => {
+    if (view.composing) return
+    const current = view.state.doc.toString()
+    if (current === next) return
+    let from = 0
+    const max = Math.min(current.length, next.length)
+    while (from < max && current.charCodeAt(from) === next.charCodeAt(from)) from++
+    let endCurrent = current.length
+    let endNext = next.length
+    while (
+      endCurrent > from && endNext > from &&
+      current.charCodeAt(endCurrent - 1) === next.charCodeAt(endNext - 1)
+    ) {
+      endCurrent--
+      endNext--
+    }
+    const head = Math.min(view.state.selection.main.head, next.length)
+    applyingExternalRef.current = true
+    try {
+      view.dispatch({
+        changes: { from, to: endCurrent, insert: next.slice(from, endNext) },
+        selection: { anchor: head },
+        annotations: Transaction.addToHistory.of(false),
+      })
+    } finally {
+      applyingExternalRef.current = false
+    }
+    scheduleMarkerNbspFix(view)
+  }, [])
+
+  // 可视化栏：旧实时编辑内核（live widgets / 标记显形 / 代码块展开等全部回来）。
+  useEffect(() => {
+    if (!liveEditorRef.current) return
+
+    const state = EditorState.create({
+      doc: content,
+      extensions: [
+        history(),
+        liveWrapCompartment.of(wordWrap ? EditorView.lineWrapping : []),
+        liveThemeCompartment.of(
+          buildEditorTheme(fontFamily, String(fontSize), String(lineHeight), cursorStyle, true),
+        ),
+        drawSelection(),
+        indentOnInput(),
+        bracketMatching(),
+        autocompletion(),
+        liveSpellCompartment.of(EditorView.contentAttributes.of({ spellcheck: spellCheck ? 'true' : 'false' })),
+        highlightActiveLine(),
+        highlightSelectionMatches(),
+        codeFolding(),
+        keymap.of(foldKeymap),
+        headingFoldExtension,
+        search(),
+        slashMenuExtension(),
+        selectionToolbarExtension(
+          (info) => setSelToolbar({ ...info, visible: true }),
+          () => setSelToolbar((prev) => ({ ...prev, visible: false })),
+        ),
+        EditorView.updateListener.of((update) => {
+          for (const tr of update.transactions) {
+            for (const effect of tr.effects) {
+              if (effect.is(showSlashMenu)) {
+                setSlashMenuVisible(true)
+                setSlashMenuCoords(effect.value.coords)
+                setSlashMenuQuery('')
+              }
+              if (effect.is(hideSlashMenu) || effect.is(slashMenuAction)) {
+                setSlashMenuVisible(false)
+              }
+            }
+          }
+          if (update.docChanged && !applyingExternalRef.current) {
+            onChange(update.state.doc.toString())
+            scheduleMarkerNbspFix(update.view)
+          }
+          if (
+            update.selectionSet && onCursorChange &&
+            (layoutRef.current === 'visual' ||
+              (layoutRef.current === 'split' && activePaneRef.current === 'visual'))
+          ) {
+            const pos = update.state.selection.main.head
+            const line = update.state.doc.lineAt(pos)
+            onCursorChange({ line: line.number, column: pos - line.from + 1 })
+          }
+        }),
+        markdown({ base: markdownLanguage, codeLanguages: languages }),
+        frontMatterField,
+        frontMatterLines,
+        Prec.highest(keymap.of([{ key: 'Enter', run: taskListEnter }])),
+        keymap.of([
+          ...defaultKeymap,
+          ...historyKeymap,
+          ...searchKeymap.filter((k) => !(k.key === 'Mod-f' && 'run' in k)),
+          ...completionKeymap,
+          indentWithTab,
+        ]),
+        liveEditExtension(),
+      ],
+    })
+
+    const view = new EditorView({ state, parent: liveEditorRef.current })
+    liveViewRef.current = view
+    liveReadyRef.current = true
+    setLiveReady(true)
+
+    const onFocus = () => { activePaneRef.current = 'visual' }
+    view.dom.addEventListener('focusin', onFocus)
+    const onPaste = (e: ClipboardEvent) => handleEditorPaste(view, e)
+    view.dom.addEventListener('paste', onPaste, true)
+
+    // 任务列表 checkbox：实时 widget 的勾选写回源码
+    const onTaskClick = (e: MouseEvent) => {
+      const target = e.target as HTMLInputElement | null
+      if (!target || target.type !== 'checkbox' || !target.classList.contains('cm-md-task-checkbox')) return
+      e.preventDefault()
+      e.stopPropagation()
+      const pos = Number(target.dataset.taskPos)
+      if (!Number.isFinite(pos)) return
+      const line = view.state.doc.lineAt(pos)
+      const next = toggleTaskAtLine(view.state.doc.toString(), line.number, target.checked)
+      if (next == null) return
+      const nextLine = next.split('\n')[line.number - 1]
+      if (nextLine !== line.text) {
+        view.dispatch({ changes: { from: line.from, to: line.to, insert: nextLine } })
+      }
+    }
+    view.dom.addEventListener('click', onTaskClick)
+
+    // 斜杠菜单：菜单 UI 在 Editor 里，事件源可能来自这一栏
+    const onSlashMenuClose = () => setSlashMenuVisible(false)
+    const onSlashMenuUpdate = (e: Event) => {
+      const detail = (e as CustomEvent).detail
+      const smState = view.state.field(slashMenuState, false)
+      if (smState && !smState.active) {
+        setSlashMenuVisible(false)
+        return
+      }
+      if (detail.coords) setSlashMenuCoords(detail.coords)
+    }
+    liveEditorRef.current.addEventListener('slash-menu-update', onSlashMenuUpdate)
+    liveEditorRef.current.addEventListener('slash-menu-close', onSlashMenuClose)
+
+    return () => {
+      view.dom.removeEventListener('focusin', onFocus)
+      view.dom.removeEventListener('paste', onPaste, true)
+      view.dom.removeEventListener('click', onTaskClick)
+      liveEditorRef.current?.removeEventListener('slash-menu-update', onSlashMenuUpdate)
+      liveEditorRef.current?.removeEventListener('slash-menu-close', onSlashMenuClose)
+      view.destroy()
+      liveViewRef.current = null
+      liveReadyRef.current = false
+      setLiveReady(false)
     }
   }, [])
 
@@ -1211,10 +1203,44 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
     })
   }, [spellCheck, spellCheckCompartment])
 
+  // 主题 CSS 异步注入完成后，让实时栏的公式/Mermaid 等 widget 重新取色
+  useEffect(() => {
+    liveViewRef.current?.dispatch({ effects: liveThemeChanged.of(themeRevision) })
+  }, [themeRevision])
+
+  // 实时栏的主题 / 换行 / 拼写检查动态更新
+  useEffect(() => {
+    const view = liveViewRef.current
+    if (!view) return
+    view.dispatch({
+      effects: liveThemeCompartment.reconfigure(
+        buildEditorTheme(fontFamily, String(fontSize), String(lineHeight), cursorStyle, true),
+      ),
+    })
+  }, [fontFamily, fontSize, lineHeight, cursorStyle, liveThemeCompartment])
+
+  useEffect(() => {
+    const view = liveViewRef.current
+    if (!view) return
+    view.dispatch({
+      effects: liveWrapCompartment.reconfigure(wordWrap ? EditorView.lineWrapping : []),
+    })
+  }, [wordWrap, liveWrapCompartment])
+
+  useEffect(() => {
+    const view = liveViewRef.current
+    if (!view) return
+    view.dispatch({
+      effects: liveSpellCompartment.reconfigure(
+        EditorView.contentAttributes.of({ spellcheck: spellCheck ? 'true' : 'false' }),
+      ),
+    })
+  }, [spellCheck, liveSpellCompartment])
+
   // ---- 点击涟漪：点击编辑区时在点击处扩散三圈细线（sonar 效果） ----
   useEffect(() => {
-    if (!mouseSpotlight || layout === 'visual') return
-    const container = editorRef.current
+    if (!mouseSpotlight) return
+    const container = layout === 'visual' ? liveEditorRef.current : editorRef.current
     if (!container) return
 
     const ripples: HTMLDivElement[] = []
@@ -1256,31 +1282,17 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
 
 
 
-  // 同步外部content到编辑器（切换Tab、打开文件时）
-  // 通过记录"最近一次onChange同步的内容"来区分：用户编辑 vs 外部变更
-  // 用户编辑：content由onChange同步，和view一致，无需回写
-  // 外部变更：content来自store但不是当前view写入的，需要同步
+  // 外部正文同步到两栏（切换 Tab、打开文件、另一栏编辑、AI/保存回写）。
+  // 用户自己输入时视图文档与 content 已经相同，不会触发 dispatch。
   useEffect(() => {
     const view = viewRef.current
-    if (!view || view.composing) return
-    if (content === lastSyncedFromEditorRef.current) return
-    // 编辑器有焦点时跳过dispatch，避免打断IME composition
-    const cmContent = view.dom.querySelector('.cm-content')
-    if (cmContent && document.activeElement === cmContent) {
-      lastSyncedFromEditorRef.current = content
-      return
-    }
-    lastSyncedFromEditorRef.current = content
-    const currentContent = view.state.doc.toString()
-    if (currentContent !== content) {
-      syncingFromExternalRef.current = true
-      view.dispatch({
-        changes: { from: 0, to: currentContent.length, insert: content },
-      })
-      syncingFromExternalRef.current = false
-      scheduleMarkerNbspFix(view)
-    }
-  }, [content])
+    if (view) syncViewToContent(view, content)
+  }, [content, syncViewToContent])
+
+  useEffect(() => {
+    const view = liveViewRef.current
+    if (view) syncViewToContent(view, content)
+  }, [content, syncViewToContent])
 
   const findAllMatches = useCallback((text: string, term: string): number[] => {
     if (!term) return []
@@ -1296,7 +1308,7 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
   }, [])
 
   const handleSearch = useCallback(() => {
-    const view = viewRef.current
+    const view = activeView()
     if (!view || !searchTerm) return
 
     const text = view.state.doc.toString()
@@ -1316,7 +1328,7 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
   }, [searchTerm, searchIndex, findAllMatches])
 
   const handleSearchPrev = useCallback(() => {
-    const view = viewRef.current
+    const view = activeView()
     if (!view || !searchTerm) return
     closeSearchPanel(view)
     const text = view.state.doc.toString()
@@ -1345,7 +1357,7 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
   }
 
   const handleReplace = useCallback(() => {
-    const view = viewRef.current
+    const view = activeView()
     if (!view || !searchTerm || !replaceTerm) return
 
     const { from, to } = view.state.selection.main
@@ -1360,7 +1372,7 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
   }, [searchTerm, replaceTerm])
 
   const handleReplaceAll = useCallback(() => {
-    const view = viewRef.current
+    const view = activeView()
     if (!view || !searchTerm || !replaceTerm) return
 
     const content = view.state.doc.toString()
@@ -1373,7 +1385,7 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
 
   // ---- 斜杠菜单处理 ----
   const handleSlashMenuSelect = useCallback((id: string) => {
-    const view = viewRef.current
+    const view = activeView()
     if (!view) return
     const state = view.state.field(slashMenuState)
 
@@ -1458,57 +1470,22 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
       case 'footnote': insertFootnoteAtView(view); break
     }
 
-    if (layoutRef.current !== 'visual') view.focus()
+    view.focus()
   }, [])
 
   const handleSlashMenuClose = useCallback(() => {
-    const view = viewRef.current
+    const view = activeView()
     if (view) {
       view.dispatch({ effects: hideSlashMenu.of(undefined) })
     }
     setSlashMenuVisible(false)
   }, [])
 
-  // 预览区划词监听：在 preview 或 split 模式下监听 selectionchange
-  useEffect(() => {
-    if (layout === 'source') return
-    const container = previewScrollRef.current
-    if (!container) return
-
-    let pendingRaf = 0
-    const onSelectionChange = () => {
-      const sel = window.getSelection()
-      if (!sel || sel.isCollapsed || !sel.rangeCount) {
-        setSelToolbar((prev) => ({ ...prev, visible: false }))
-        return
-      }
-      const range = sel.getRangeAt(0)
-      // 检查选区是否在预览容器内
-      if (!container.contains(range.commonAncestorContainer)) return
-      const text = sel.toString()
-      if (text.trim().length < 2) {
-        setSelToolbar((prev) => ({ ...prev, visible: false }))
-        return
-      }
-      if (pendingRaf) cancelAnimationFrame(pendingRaf)
-      pendingRaf = requestAnimationFrame(() => {
-        const rect = range.getBoundingClientRect()
-        setSelToolbar({ visible: true, x: rect.left, y: rect.top, text, source: 'preview' })
-      })
-    }
-
-    document.addEventListener('selectionchange', onSelectionChange)
-    return () => {
-      document.removeEventListener('selectionchange', onSelectionChange)
-      if (pendingRaf) cancelAnimationFrame(pendingRaf)
-    }
-  }, [layout])
-
-  /** 划词助手的「粘贴」：用剪贴板内容替换 CodeMirror 当前选区。 */
+  /** 划词助手的「粘贴」：用剪贴板内容替换当前编辑栏的选区。 */
   const handleSelectionPaste = useCallback(async () => {
     try {
       const clipboard = await navigator.clipboard.readText()
-      const view = viewRef.current
+      const view = activeView()
       if (!view || !clipboard) return
       const { from, to } = view.state.selection.main
       if (from === to) return
@@ -1517,7 +1494,7 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
         selection: { anchor: from + clipboard.length },
         scrollIntoView: true,
       })
-      if (layoutRef.current !== 'visual') view.focus()
+      view.focus()
       setSelToolbar((prev) => ({ ...prev, visible: false }))
     } catch (e) {
       console.error('[selection-toolbar] paste failed:', e)
@@ -1565,18 +1542,43 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
           onPasteSelected={selToolbar.source === 'editor' ? handleSelectionPaste : undefined}
         />
 
-        {/* 可视化栏：永远挂载（导出/DOCX 高亮都读这份 .editor-content） */}
+        {/* 可视化栏：旧实时编辑器（CodeMirror + live widgets）。永远挂载，折叠只隐藏。 */}
         <div
-          ref={previewScrollRef}
+          ref={liveEditorRef}
+          data-animation={liveAnimationMode}
+          data-cursor={cursorStyle}
+          className="cm-editor-container"
           style={{
             flex: layout === 'split' ? '1 1 0%' : layout === 'visual' ? '1 1 100%' : '0 0 0%',
             minHeight: 0,
-            overflow: 'auto',
+            overflow: 'hidden',
             width: layout === 'source' ? 0 : undefined,
             pointerEvents: layout === 'source' ? 'none' : 'auto',
           }}
+        />
+
+        {/* 导出 / DOCX 高亮仍读预览渲染：保留一份不可见的 PreviewPane。 */}
+        <div
+          ref={exportPreviewRef}
+          className="editor-export-preview"
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            left: '-100000px',
+            top: 0,
+            width: 900,
+            height: 1,
+            overflow: 'hidden',
+            pointerEvents: 'none',
+          }}
         >
-          <PreviewPane content={content} currentTheme={currentTheme} onContentChange={onChange} onVisualCommit={handleVisualCommit} onVisualRestore={handleVisualRestore} enabledPlugins={enabledPlugins} pluginConfigs={pluginConfigs} onToast={onToast} themeRevision={themeRevision} />
+          <PreviewPane
+            content={content}
+            currentTheme={currentTheme}
+            enabledPlugins={enabledPlugins}
+            pluginConfigs={pluginConfigs}
+            themeRevision={themeRevision}
+          />
         </div>
 
         {/* 正文列宽度拖拽手柄：默认隐藏，鼠标移到正文列边缘才渐显（见组件内注释）。
@@ -1585,17 +1587,13 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
           visible={layout !== 'split'}
           mode={layout}
           getContentEl={() => {
-            // 源码栏走 CodeMirror 的 .cm-content；可视化栏走 PreviewPane 的 .editor-content。
-            // 两者都常驻挂载（另一半只是 flex 0 隐藏），所以必须按当前布局挑。
-            const host = layout === 'visual' ? previewScrollRef.current : editorRef.current
-            return host?.querySelector<HTMLElement>(
-              layout === 'visual' ? '.editor-content' : '.cm-content'
-            ) ?? null
+            // 两栏现在都是 CodeMirror，只是可视化栏带 live widgets。
+            const host = layout === 'visual' ? liveEditorRef.current : editorRef.current
+            return host?.querySelector<HTMLElement>('.cm-content') ?? null
           }}
           getScrollEl={() => {
-            // 源码栏的滚动条长在 .cm-scroller 上；可视化栏的滚动容器就是 previewScrollRef。
-            if (layout === 'visual') return previewScrollRef.current
-            return editorRef.current?.querySelector<HTMLElement>('.cm-scroller') ?? null
+            const host = layout === 'visual' ? liveEditorRef.current : editorRef.current
+            return host?.querySelector<HTMLElement>('.cm-scroller') ?? null
           }}
         />
       </div>
