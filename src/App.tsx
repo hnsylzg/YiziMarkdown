@@ -59,6 +59,7 @@ import { buildDocxLayout } from './lib/docxLayout'
 import { renderMermaidSvgForExport } from './renderers/mermaid'
 import { readThemePalette, type ThemePalette } from './lib/themePalette'
 import { buildExportHtml as buildExportDocumentHtml } from './lib/exportHtml'
+import { sanitizeExportedPreviewHtml } from './lib/exportSanitize'
 import { parseEpub, EpubOpenError, type EpubBookSource } from './lib/epubReader'
 import { isEpubPath } from './lib/epubPath'
 // 导出 PDF 用的内联样式（globals.css 已包含 Tailwind prose / 编辑器排版；KaTeX 样式保证公式还原）
@@ -1904,7 +1905,7 @@ function App() {
 
     return buildExportDocumentHtml({
       css: { base: globalsCss, math: katexCss, theme: themeCss, user: userCss, outline: exportTocCss },
-      bodyHtml: (opts?.bodyHtml ?? contentEl?.innerHTML) || '',
+      bodyHtml: sanitizeExportedPreviewHtml((opts?.bodyHtml ?? contentEl?.innerHTML) || ''),
       bodyClass: contentEl?.className || `editor-content prose prose-lg max-w-none theme-${currentTheme}`,
       bodyStyle: contentEl?.getAttribute('style') || '',
       rootStyle: document.documentElement.getAttribute('style') || '',
@@ -1932,7 +1933,7 @@ function App() {
       date: fm.date,
       filePath: tab.filePath,
       docBaseDir: tab.filePath && sep >= 0 ? tab.filePath.substring(0, sep) : null,
-      bodyHtml: contentEl?.innerHTML || '',
+      bodyHtml: sanitizeExportedPreviewHtml(contentEl?.innerHTML || ''),
       bodyClass: contentEl?.className || `editor-content prose prose-lg max-w-none theme-${currentTheme}`,
       bodyStyle: contentEl?.getAttribute('style') || '',
       rootStyle: document.documentElement.getAttribute('style') || '',
