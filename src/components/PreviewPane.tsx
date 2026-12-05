@@ -526,7 +526,7 @@ function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, o
     if (!surface) return
     surface
       .querySelectorAll(
-        'pre, table, .mermaid, .markdown-toc, .footnotes, .katex, .katex-display, img, svg, input, .footnote-ref, .code-block-actions, .code-block-lang, .code-line-number',
+        '.mermaid, .markdown-toc, .footnotes, .katex, .katex-display, img, svg, input, .footnote-ref, .code-block-actions, .code-block-lang, .code-line-number',
       )
       .forEach((el) => el.setAttribute('contenteditable', 'false'))
   }, [renderedHtml, renderEpoch, currentTheme, isDark, themeRevision, enabledPlugins, pluginConfigs, pluginsReady])

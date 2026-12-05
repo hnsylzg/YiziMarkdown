@@ -134,6 +134,11 @@ export function createVisualEditor(opts: VisualEditorOptions): VisualEditorHandl
     ) {
       return handleQuoteEnter(block, e)
     }
+    // GFM 表格单元格不能换行：回车不产生 <div>/<br>
+    if (e.inputType === 'insertParagraph' && block?.tagName === 'TABLE') {
+      e.preventDefault()
+      return true
+    }
     if (!isTextBlock(block)) return false
     const range = readBlockRange(block)
     if (!range) return false
