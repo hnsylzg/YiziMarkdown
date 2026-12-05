@@ -25,8 +25,6 @@ import {
   savePastedImage,
 } from '../lib/docAssets'
 import { planHorizontalRule } from '../lib/horizontalRule'
-import { liveEditExtension } from '../lib/cm-live-render'
-import { liveThemeChanged } from '../lib/cm-live-blocks'
 import { frontMatterField, frontMatterLines } from '../lib/cm-frontmatter'
 import { headingFoldExtension } from '../lib/cm-heading-fold'
 import { slashMenuExtension, slashMenuState, showSlashMenu, hideSlashMenu, slashMenuAction } from '../lib/cm-slash-menu'
@@ -181,11 +179,10 @@ interface EditorProps {
 
 
 
-function buildEditorTheme(fontFamily: string, fontSize: string, lineHeight: string, cursorStyle: 'text' | 'bold', liveContent: boolean): Extension {
-  // 内容字体按模式分工（用户明确要求）：
-  //   实时模式 →「预览字体」（--font-preview），源码模式 →「编辑器字体」（--font-editor）
+function buildEditorTheme(fontFamily: string, fontSize: string, lineHeight: string, cursorStyle: 'text' | 'bold'): Extension {
+  // 源码栏使用「编辑器字体」；可视化栏是 PreviewPane 的预览渲染，用「预览字体」。
   // 两者都由 App.tsx 从设置写入；这里保留设置值作为回退，避免变量缺失时字体塌掉。
-  const contentFont = `var(--font-${liveContent ? 'preview' : 'editor'}, ${fontFamily})`
+  const contentFont = `var(--font-editor, ${fontFamily})`
   return EditorView.theme({
     '&.cm-editor': {
       height: '100%',
@@ -345,17 +342,13 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
   const searchInputRef = useRef<HTMLInputElement>(null)
   const [searchMatches, setSearchMatches] = useState<number>(0)
   const [searchIndex, setSearchIndex] = useState<number>(-1)
-  const { fontFamily, fontSize, lineHeight, currentTheme, isDark, showLineNumbers, wordWrap, spellCheck, liveAnimationMode, cursorStyle, mouseSpotlight, enabledPlugins, pluginConfigs } = useSettingsStore()
-  // TODO(Plan 1 Task 7): 临时把新布局映射回旧渲染分支，Task 7 改成真正的双栏。
-  // 显式断言保留 'preview'，让旧分支继续通过类型检查（实际不会取到）。
-  const viewMode = (externalLayout === 'source' ? 'edit' : externalLayout === 'split' ? 'split' : 'live') as
-    'edit' | 'live' | 'split' | 'preview'
+  const { fontFamily, fontSize, lineHeight, currentTheme, showLineNumbers, wordWrap, spellCheck, liveAnimationMode, cursorStyle, mouseSpotlight, enabledPlugins, pluginConfigs } = useSettingsStore()
+  const layout = externalLayout ?? 'visual'
   const [slashMenuVisible, setSlashMenuVisible] = useState(false)
   const [slashMenuCoords, setSlashMenuCoords] = useState({ left: 0, bottom: 0 })
   const [slashMenuQuery, setSlashMenuQuery] = useState('')
   const [selToolbar, setSelToolbar] = useState<SelectionToolbarInfo & { visible: boolean }>({ visible: false, x: 0, y: 0, text: '', source: 'editor' })
   const lineNumbersCompartment = useRef(new Compartment()).current
-  const richCompartment = useRef(new Compartment()).current
   const lineWrappingCompartment = useRef(new Compartment()).current
   const themeCompartment = useRef(new Compartment()).current
   const spellCheckCompartment = useRef(new Compartment()).current
@@ -415,7 +408,7 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
     // 先清理旧的
     scrollCleanupRef.current?.()
 
-    if (viewMode !== 'split') {
+    if (layout !== 'split') {
       scrollCleanupRef.current = null
       return
     }
@@ -508,13 +501,13 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
       }
       if (activeScrollTimerRef.current) clearTimeout(activeScrollTimerRef.current)
     }
-  }, [viewMode, viewReadyRef.current, getPreviewLines, findNearestLine, getOutlineItems])
+  }, [layout, viewReadyRef.current, getPreviewLines, findNearestLine, getOutlineItems])
 
   // ---- 单面板模式下的 scroll spy（大纲高亮） ----
   useEffect(() => {
-    if (viewMode === 'split') return
-    // edit/live 模式：监听编辑器滚动
-    if (viewMode === 'edit' || viewMode === 'live') {
+    if (layout === 'split') return
+    // 源码栏：监听编辑器滚动
+    if (layout === 'source') {
       const view = viewRef.current
       if (!view) return
       const scroller = view.scrollDOM
@@ -531,8 +524,8 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
       scroller.addEventListener('scroll', onScroll, { passive: true })
       return () => scroller.removeEventListener('scroll', onScroll)
     }
-    // preview 模式：监听预览滚动
-    if (viewMode === 'preview') {
+    // 可视化栏：监听预览滚动
+    if (layout === 'visual') {
       const container = previewScrollRef.current
       if (!container) return
       const onScroll = () => {
@@ -550,21 +543,14 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
       container.addEventListener('scroll', onScroll, { passive: true })
       return () => container.removeEventListener('scroll', onScroll)
     }
-  }, [viewMode, getOutlineItems])
+  }, [layout, getOutlineItems])
 
-  // ---- Live 模式：reconfigure richCompartment ----
+  // ---- 布局切换定位（借鉴 SoloMD：保存 top line，恢复到同一行） ----
+  const prevLayoutRef = useRef(layout)
   useEffect(() => {
-    const view = viewRef.current
-    if (!view || !viewReadyRef.current) return
-    view.dispatch({ effects: richCompartment.reconfigure(viewMode === 'live' ? liveEditExtension() : []) })
-  }, [viewMode])
-
-  // ---- 跨模式切换定位（借鉴 SoloMD：保存 top line，恢复到同一行） ----
-  const prevViewModeRef = useRef(viewMode)
-  useEffect(() => {
-    const prev = prevViewModeRef.current
-    prevViewModeRef.current = viewMode
-    if (prev === viewMode) return
+    const prev = prevLayoutRef.current
+    prevLayoutRef.current = layout
+    if (prev === layout) return
 
     const view = viewRef.current
     const pvDom = previewScrollRef.current
@@ -580,7 +566,7 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
     // 已经在顶部时**不做任何补偿**（新模式本身就从顶部开始）。
     let savedLine: number | null = null
     let atTop = false
-    if (prev === 'preview') {
+    if (prev === 'visual') {
       // 从预览快照：找视口顶部 1/3 处的 source-line
       if (pvDom) {
         atTop = pvDom.scrollTop <= 1
@@ -610,16 +596,16 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
 
       syncGuardRef.current = true
 
-      // 恢复到编辑器
-      if (viewMode === 'edit' || viewMode === 'live' || viewMode === 'split') {
+      // 恢复到源码栏
+      if (layout !== 'visual') {
         const safe = Math.max(1, Math.min(savedLine, v.state.doc.lines))
         const lineObj = v.state.doc.line(safe)
         v.dispatch({
           effects: EditorView.scrollIntoView(lineObj.from, { y: 'start', yMargin: v.scrollDOM.clientHeight / 3 }),
         })
       }
-      // 恢复到预览
-      if (viewMode === 'preview' || viewMode === 'split') {
+      // 恢复到可视化栏
+      if (layout !== 'source') {
         if (pv) {
           const list = getPreviewLines(pv)
           const entry = findNearestLine(list, savedLine)
@@ -633,7 +619,15 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
 
       requestAnimationFrame(() => { syncGuardRef.current = false })
     }, 100)
-  }, [viewMode, getPreviewLines, findNearestLine])
+  }, [layout, getPreviewLines, findNearestLine])
+
+  // 布局切换后 CodeMirror 的宽度从 0 恢复到可见：下一帧重测一次，避免点击坐标/滚动沿用隐藏时的尺寸。
+  useEffect(() => {
+    const view = viewRef.current
+    if (!view) return
+    const id = requestAnimationFrame(() => view.requestMeasure())
+    return () => cancelAnimationFrame(id)
+  }, [layout])
 
   useImperativeHandle(ref, () => ({
     replaceContent: (markdown: string) => {
@@ -795,9 +789,9 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
       spySuppressUntilRef.current = Date.now() + 700
       useEditorStore.getState().setActiveHeadingId(id)
       const view = viewRef.current
-      if (viewMode === 'edit' || viewMode === 'live') {
-        // 源代码模式：按行号跳转
-        if (!view) return
+      syncGuardRef.current = true
+      // 源码栏跳到对应行；可视化单栏时不抢焦点（源码栏是隐藏的）
+      if (view) {
         const doc = view.state.doc
         const lineNum = Math.max(1, Math.min(line, doc.lines))
         const lineObj = doc.line(lineNum)
@@ -805,41 +799,20 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
           selection: { anchor: lineObj.from },
           effects: EditorView.scrollIntoView(lineObj.from, { y: 'center' }),
         })
-        view.focus()
-      } else if (viewMode === 'preview') {
-        // 纯预览模式：滚动预览面板
-        const el = document.getElementById(id)
-        const pvDom = previewScrollRef.current
-        if (el && pvDom) {
-          const pvRect = pvDom.getBoundingClientRect()
-          const elRect = el.getBoundingClientRect()
-          const offset = elRect.top - pvRect.top + pvDom.scrollTop - pvDom.clientHeight / 2 + elRect.height / 2
-          pvDom.scrollTo({ top: Math.max(0, offset) })
-        }
-      } else if (viewMode === 'split') {
-        // 并排模式：同时滚动编辑器和预览
-        syncGuardRef.current = true
-        // 编辑器跳转到对应行
-        if (view) {
-          const doc = view.state.doc
-          const lineNum = Math.max(1, Math.min(line, doc.lines))
-          const lineObj = doc.line(lineNum)
-          view.dispatch({
-            selection: { anchor: lineObj.from },
-            effects: EditorView.scrollIntoView(lineObj.from, { y: 'center' }),
-          })
-        }
-        // 预览跳转到对应标题
-        const el = document.getElementById(id)
-        const pvDom = previewScrollRef.current
-        if (el && pvDom) {
-          const pvRect = pvDom.getBoundingClientRect()
-          const elRect = el.getBoundingClientRect()
-          const offset = elRect.top - pvRect.top + pvDom.scrollTop - pvDom.clientHeight / 2 + elRect.height / 2
-          pvDom.scrollTo({ top: Math.max(0, offset) })
-        }
-        requestAnimationFrame(() => { syncGuardRef.current = false })
+        if (layout !== 'visual') view.focus()
       }
+      // 可视化栏同时滚到对应标题
+      if (layout !== 'source') {
+        const el = document.getElementById(id)
+        const pvDom = previewScrollRef.current
+        if (el && pvDom) {
+          const pvRect = pvDom.getBoundingClientRect()
+          const elRect = el.getBoundingClientRect()
+          const offset = elRect.top - pvRect.top + pvDom.scrollTop - pvDom.clientHeight / 2 + elRect.height / 2
+          pvDom.scrollTo({ top: Math.max(0, offset) })
+        }
+      }
+      requestAnimationFrame(() => { syncGuardRef.current = false })
       // 更新大纲高亮
       useEditorStore.getState().setActiveHeadingId(id)
     },
@@ -897,10 +870,9 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
       doc: content,
       extensions: [
         lineNumbersCompartment.of([]),
-        richCompartment.of(viewMode === 'live' ? liveEditExtension() : []),
         history(),
         lineWrappingCompartment.of(wordWrap ? EditorView.lineWrapping : []),
-        themeCompartment.of(buildEditorTheme(fontFamily, String(fontSize), String(lineHeight), cursorStyle, viewMode === 'live')),
+        themeCompartment.of(buildEditorTheme(fontFamily, String(fontSize), String(lineHeight), cursorStyle)),
         syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
         drawSelection(),
         indentOnInput(),
@@ -1149,16 +1121,9 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
     const view = viewRef.current
     if (!view) return
     view.dispatch({
-      effects: themeCompartment.reconfigure(buildEditorTheme(fontFamily, String(fontSize), String(lineHeight), cursorStyle, viewMode === 'live'))
+      effects: themeCompartment.reconfigure(buildEditorTheme(fontFamily, String(fontSize), String(lineHeight), cursorStyle))
     })
-  }, [fontFamily, fontSize, lineHeight, cursorStyle, viewMode, themeCompartment])
-
-  // 主题/明暗变化：Mermaid widget 的 SVG 颜色是渲染时写死的，必须强制重建。
-  useEffect(() => {
-    const view = viewRef.current
-    if (!view) return
-    view.dispatch({ effects: liveThemeChanged.of(themeRevision) })
-  }, [currentTheme, isDark, themeRevision])
+  }, [fontFamily, fontSize, lineHeight, cursorStyle, themeCompartment])
 
   // spellCheck 设置变更时动态 reconfigure
   useEffect(() => {
@@ -1171,7 +1136,7 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
 
   // ---- 点击涟漪：点击编辑区时在点击处扩散三圈细线（sonar 效果） ----
   useEffect(() => {
-    if (!mouseSpotlight || viewMode === 'preview') return
+    if (!mouseSpotlight || layout === 'visual') return
     const container = editorRef.current
     if (!container) return
 
@@ -1197,7 +1162,7 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
       container.removeEventListener('pointerdown', onPointerDown)
       for (const r of ripples) r.remove()
     }
-  }, [mouseSpotlight, viewMode])
+  }, [mouseSpotlight, layout])
 
   // Toggle line numbers based on settings
   useEffect(() => {
@@ -1429,7 +1394,7 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
 
   // 预览区划词监听：在 preview 或 split 模式下监听 selectionchange
   useEffect(() => {
-    if (viewMode !== 'preview' && viewMode !== 'split') return
+    if (layout === 'source') return
     const container = previewScrollRef.current
     if (!container) return
 
@@ -1460,7 +1425,7 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
       document.removeEventListener('selectionchange', onSelectionChange)
       if (pendingRaf) cancelAnimationFrame(pendingRaf)
     }
-  }, [viewMode])
+  }, [layout])
 
   /** 划词助手的「粘贴」：用剪贴板内容替换 CodeMirror 当前选区。 */
   const handleSelectionPaste = useCallback(async () => {
@@ -1486,10 +1451,22 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
   return (
     <div className="editor-container h-full flex flex-col">
       <div className="flex-1 overflow-hidden flex relative">
-        {/* 编辑器面板：永远挂载，用flex比例控制显隐 */}
-        <div ref={editorRef} data-animation={liveAnimationMode} data-cursor={cursorStyle} className="cm-editor-container" style={{ flex: viewMode === 'split' ? '1 1 0%' : (viewMode === 'edit' || viewMode === 'live') ? '1 1 100%' : '0 0 0%', minHeight: 0, overflow: viewMode === 'preview' ? 'hidden' : 'visible', width: viewMode === 'preview' ? 0 : undefined, pointerEvents: viewMode === 'preview' ? 'none' : 'auto' }} />
+        {/* 源码栏：永远挂载（折叠时只隐藏，不销毁）——撤销、搜索、块编辑都依赖它 */}
+        <div
+          ref={editorRef}
+          data-animation={liveAnimationMode}
+          data-cursor={cursorStyle}
+          className="cm-editor-container"
+          style={{
+            flex: layout === 'split' ? '1 1 0%' : layout === 'source' ? '1 1 100%' : '0 0 0%',
+            minHeight: 0,
+            overflow: layout === 'visual' ? 'hidden' : 'visible',
+            width: layout === 'visual' ? 0 : undefined,
+            pointerEvents: layout === 'visual' ? 'none' : 'auto',
+          }}
+        />
         {/* 分割线 */}
-        {viewMode === 'split' && <div style={{ width: 1, flexShrink: 0, background: 'var(--editor-border)' }} />}
+        {layout === 'split' && <div style={{ width: 1, flexShrink: 0, background: 'var(--editor-border)' }} />}
         {/* 斜杠菜单 */}
         {slashMenuVisible && (
           <SlashMenu
@@ -1511,28 +1488,36 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
           onPasteSelected={selToolbar.source === 'editor' ? handleSelectionPaste : undefined}
         />
 
-        {/* 预览面板：永远挂载 */}
-        <div ref={previewScrollRef} style={{ flex: viewMode === 'split' ? '1 1 0%' : viewMode === 'preview' ? '1 1 100%' : '0 0 0%', minHeight: 0, overflow: 'auto', pointerEvents: (viewMode === 'edit' || viewMode === 'live') ? 'none' : 'auto' }}>
+        {/* 可视化栏：永远挂载（导出/DOCX 高亮都读这份 .editor-content） */}
+        <div
+          ref={previewScrollRef}
+          style={{
+            flex: layout === 'split' ? '1 1 0%' : layout === 'visual' ? '1 1 100%' : '0 0 0%',
+            minHeight: 0,
+            overflow: 'auto',
+            width: layout === 'source' ? 0 : undefined,
+            pointerEvents: layout === 'source' ? 'none' : 'auto',
+          }}
+        >
           <PreviewPane content={content} currentTheme={currentTheme} onContentChange={onChange} enabledPlugins={enabledPlugins} pluginConfigs={pluginConfigs} onToast={onToast} themeRevision={themeRevision} />
         </div>
 
         {/* 正文列宽度拖拽手柄：默认隐藏，鼠标移到正文列边缘才渐显（见组件内注释）。
             并排（split）时两列各有各的居中列，一个手柄对不齐两处，故隐藏。 */}
         <ContentWidthHandles
-          visible={viewMode !== 'split'}
-          mode={viewMode}
+          visible={layout !== 'split'}
+          mode={layout}
           getContentEl={() => {
-            // 源码/实时走 CodeMirror 的 .cm-content；预览走 PreviewPane 的 .editor-content。
-            // 两者都常驻挂载（另一半只是 flex 0 隐藏），所以必须按当前模式挑，不能简单 querySelector。
-            const host = viewMode === 'preview' ? previewScrollRef.current : editorRef.current
+            // 源码栏走 CodeMirror 的 .cm-content；可视化栏走 PreviewPane 的 .editor-content。
+            // 两者都常驻挂载（另一半只是 flex 0 隐藏），所以必须按当前布局挑。
+            const host = layout === 'visual' ? previewScrollRef.current : editorRef.current
             return host?.querySelector<HTMLElement>(
-              viewMode === 'preview' ? '.editor-content' : '.cm-content'
+              layout === 'visual' ? '.editor-content' : '.cm-content'
             ) ?? null
           }}
           getScrollEl={() => {
-            // 手柄要避开的滚动条长在谁身上：源码/实时是 .cm-scroller（overflow:auto 的就是它）；
-            // 预览面板自己就是滚动容器（previewScrollRef 的 div 是 overflow:auto）。
-            if (viewMode === 'preview') return previewScrollRef.current
+            // 源码栏的滚动条长在 .cm-scroller 上；可视化栏的滚动容器就是 previewScrollRef。
+            if (layout === 'visual') return previewScrollRef.current
             return editorRef.current?.querySelector<HTMLElement>('.cm-scroller') ?? null
           }}
         />
