@@ -697,6 +697,31 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
       syncingFromExternalRef.current = false
     },
     insertMarkdown: (markdown: string, mode?: 'wrap' | 'prefix' | 'ordered' | 'link' | 'tag' | 'block') => {
+      // 可视化栏有选区时，行内格式直接作用在渲染 DOM 上，再由控制器写回 Markdown；
+      // 块级格式（标题/列表/引用等）仍走源码栏。
+      const surface = document.querySelector<HTMLElement>('.editor-content[data-visual-surface]')
+      const sel = window.getSelection()
+      const anchor = sel?.anchorNode ?? null
+      if (mode === 'wrap' && surface && sel && !sel.isCollapsed && anchor && surface.contains(anchor)) {
+        if (markdown === '`') {
+          const range = sel.getRangeAt(0)
+          const code = document.createElement('code')
+          code.appendChild(range.extractContents())
+          range.insertNode(code)
+          sel.removeAllRanges()
+          const next = document.createRange()
+          next.selectNodeContents(code)
+          sel.addRange(next)
+          surface.dispatchEvent(new InputEvent('input', { bubbles: true }))
+          return
+        }
+        const command = markdown === '**' ? 'bold' : markdown === '*' ? 'italic' : markdown === '~~' ? 'strikeThrough' : null
+        if (command) {
+          document.execCommand(command)
+          surface.dispatchEvent(new InputEvent('input', { bubbles: true }))
+          return
+        }
+      }
       const view = viewRef.current
       if (!view) return
       const { from, to } = view.state.selection.main

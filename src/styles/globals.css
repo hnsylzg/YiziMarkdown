@@ -541,6 +541,17 @@ a {
 .editor-content [contenteditable='false'] {
   cursor: default;
 }
+/* 空文档占位：不可见的空段落，只画一个淡「＋」提示 */
+.visual-empty-placeholder {
+  min-height: 1.6em;
+  outline: none;
+}
+.visual-empty-placeholder:empty::before {
+  content: '＋';
+  color: var(--editor-border);
+  opacity: 0.7;
+  cursor: text;
+}
 
 /* ===== 工具栏 ===== */
 .toolbar {

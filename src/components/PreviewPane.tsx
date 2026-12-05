@@ -529,6 +529,16 @@ function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, o
         '.mermaid, .markdown-toc, .footnotes, .katex, .katex-display, img, svg, input, .footnote-ref, .code-block-actions, .code-block-lang, .code-line-number',
       )
       .forEach((el) => el.setAttribute('contenteditable', 'false'))
+
+    // 空文档：预览没有任何可点击的块。补一个可聚焦的空段落（CSS 画一个「＋」提示），
+    // 用户点进去输入后，控制器会把第一行写回源码。
+    if (contentRef.current.trim() === '' && !surface.querySelector('[data-md-start]')) {
+      const empty = document.createElement('p')
+      empty.className = 'visual-empty-placeholder'
+      empty.setAttribute('data-md-start', '1')
+      empty.setAttribute('data-md-end', '2')
+      surface.appendChild(empty)
+    }
   }, [renderedHtml, renderEpoch, currentTheme, isDark, themeRevision, enabledPlugins, pluginConfigs, pluginsReady])
 
   // 撤销/重做重建 DOM 后，把光标放回快照里的块首
