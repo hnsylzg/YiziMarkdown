@@ -65,6 +65,39 @@ function injectFenceSourceLine(md: MarkdownIt): void {
   }
 }
 
+const escapeAttr = (value: string): string =>
+  value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+
+/** 图片：把原始 Markdown 语法留在 <img> 上（预览后续会把 src 换成本地 data URL）。 */
+function injectImageSource(md: MarkdownIt): void {
+  const defaultImage = md.renderer.rules.image
+  md.renderer.rules.image = function (tokens, idx, options, env, self) {
+    const html = defaultImage
+      ? defaultImage.call(this, tokens, idx, options, env, self)
+      : self.renderToken(tokens, idx, options)
+    const tok = tokens[idx]
+    const src = tok.attrGet('src') || ''
+    if (!src) return html
+    const alt = tok.content || ''
+    const title = tok.attrGet('title') || ''
+    const source = escapeAttr(`![${alt}](${src}${title ? ` "${title}"` : ''})`)
+    return html.replace(/^<img\b/, () => `<img data-md-source="${source}"`)
+  }
+}
+
+/** 脚注引用：保留原始 label（渲染后的编号是全文重排后的，不能反推 label）。 */
+function injectFootnoteSource(md: MarkdownIt): void {
+  const defaultRef = md.renderer.rules.footnote_ref
+  if (!defaultRef) return
+  md.renderer.rules.footnote_ref = function (tokens, idx, options, env, self) {
+    const html = defaultRef.call(this, tokens, idx, options, env, self)
+    const label = (tokens[idx] as any).meta?.label
+    if (!label) return html
+    const source = escapeAttr(`[^${label}]`)
+    return html.replace(/^<sup\b/, () => `<sup data-md-source="${source}"`)
+  }
+}
+
 // ---- Core ruler：解析完就给每个标题注入唯一 ID ----
 // 以前 id 在渲染阶段（renderer.rules.heading_open）才生成，而 `[toc]` 插件跑在 core 的
 // inline 之后 —— 那时拿不到 id，只能自己再跑一遍 generateHeadingId，靠「同一个函数 +
@@ -231,6 +264,8 @@ export function createMarkdownIt(
   md.use(taskLists, { enabled: true, label: true, labelAfter: false })
   // 脚注（学术引用）：[^n] 上标 → 点击跳文末定义，定义带 ↩ 返回链（markdown-it-footnote 原生行为）
   md.use(footnote)
+  injectImageSource(md)
+  injectFootnoteSource(md)
   injectSourceLineMap(md)
   injectFenceSourceLine(md)
   // [toc] / [[toc]]：必须在 inline 规则之后、渲染之前替换成目录 HTML

@@ -51,7 +51,14 @@ export function extendMermaidMarkdownIt(md: MarkdownIt): void {
     const lang = token.info.trim().split(/\s+/)[0].toLowerCase()
     if (lang === 'mermaid') {
       const code = token.content || ''
-      return `<div class="mermaid" data-source="${escapeHtml(code)}" data-source-line="${token.attrGet('data-source-line') || ''}">${escapeHtml(code)}</div>`
+      const source = '```mermaid\n' + code.replace(/\n$/, '') + '\n```'
+      const ranges = ['data-source-line', 'data-md-start', 'data-md-end', 'data-md-block-id']
+        .map((name) => {
+          const value = token.attrGet(name)
+          return value ? ` ${name}="${escapeHtml(value)}"` : ''
+        })
+        .join('')
+      return `<div class="mermaid" data-source="${escapeHtml(code)}" data-md-source="${escapeHtml(source)}"${ranges}>${escapeHtml(code)}</div>`
     }
     return defaultFence(tokens, idx, options, env, self)
   }

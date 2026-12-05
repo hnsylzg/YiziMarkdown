@@ -208,7 +208,9 @@ export function tocPlugin(md: any): void {
         continue
       }
       const token = new state.Token('html_block', '', 0)
-      token.content = html
+      // 可视化栏编辑时需要把目录写回 Markdown；目录没有源码范围（html_block 是生成的），
+      // 但至少保留原始占位来源，序列化时可以恢复。
+      token.content = html.replace(/^<nav\b/, '<nav data-md-source="[toc]"')
       token.block = true
       state.tokens.splice(i, 3, token)
     }

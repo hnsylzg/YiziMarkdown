@@ -36,10 +36,32 @@ export function isKatexReady(): boolean {
   return !!mkPlugin && !!katexModule
 }
 
+const escapeAttr = (value: string): string =>
+  value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+
 /** markdown-it 实例创建时安装；必须在 ensureKatex 成功之后调用，否则本轮先降级为源码。 */
 export function extendKatexMarkdownIt(md: MarkdownIt): void {
   if (!mkPlugin) return
   md.use(mkPlugin)
+  // 可视化栏编辑时要把公式原样写回：把原始 TeX 来源挂在最外层节点上。
+  const inline = md.renderer.rules.math_inline
+  const block = md.renderer.rules.math_block
+  if (inline) {
+    md.renderer.rules.math_inline = function (tokens, idx, options, env, self) {
+      const html = inline.call(this, tokens, idx, options, env, self)
+      const tex = String(tokens[idx].content ?? '').trim()
+      const source = escapeAttr(`$${tex}$`)
+      return html.replace(/^<span\b/, () => `<span data-md-source="${source}"`)
+    }
+  }
+  if (block) {
+    md.renderer.rules.math_block = function (tokens, idx, options, env, self) {
+      const html = block.call(this, tokens, idx, options, env, self)
+      const tex = String(tokens[idx].content ?? '').trim()
+      const source = escapeAttr(`$$\n${tex}\n$$`)
+      return html.replace(/^<p\b/, () => `<p data-md-source="${source}"`)
+    }
+  }
 }
 
 /** 渲染兜底：markdown-it-katex 已生成完整 HTML 时通常无需执行。 */
