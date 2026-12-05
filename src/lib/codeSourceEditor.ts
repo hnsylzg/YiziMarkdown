@@ -25,6 +25,31 @@ export function codeSourceAt(content: string, range: PreviewBlockRange | null): 
   return { source, from: offsets.from, to: offsets.to, range }
 }
 
+/**
+ * 引用 / 列表里的代码块源码每行都带结构前缀（`> `、缩进）。展开编辑器里
+ * 把它们剥掉，让用户看到和顶层代码块一样的干净源码；写回时再统一加回去。
+ * 前缀取所有非空行的公共前缀，避免把代码自身的缩进误当成结构。
+ */
+export function splitCodeSourcePrefix(source: string): { prefix: string; body: string } {
+  const lines = source.split('\n')
+  const nonEmpty = lines.filter((line) => line.trim() !== '')
+  if (nonEmpty.length === 0) return { prefix: '', body: source }
+  let prefix = /^[\s>]*/.exec(nonEmpty[0])?.[0] ?? ''
+  for (const line of nonEmpty) {
+    while (prefix && !line.startsWith(prefix)) prefix = prefix.slice(0, -1)
+    if (!prefix) break
+  }
+  return {
+    prefix,
+    body: lines.map((line) => line.startsWith(prefix) ? line.slice(prefix.length) : line).join('\n'),
+  }
+}
+
+export function applyCodeSourcePrefix(body: string, prefix: string): string {
+  if (!prefix) return body
+  return body.split('\n').map((line) => `${prefix}${line}`).join('\n')
+}
+
 export interface CodeSourceEditPlan {
   from: number
   to: number

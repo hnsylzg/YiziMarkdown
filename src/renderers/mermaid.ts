@@ -52,7 +52,7 @@ export function extendMermaidMarkdownIt(md: MarkdownIt): void {
     if (lang === 'mermaid') {
       const code = token.content || ''
       const source = '```mermaid\n' + code.replace(/\n$/, '') + '\n```'
-      const ranges = ['data-source-line', 'data-md-start', 'data-md-end', 'data-md-block-id']
+      const ranges = ['data-source-line', 'data-source-line-end', 'data-md-start', 'data-md-end', 'data-md-block-id']
         .map((name) => {
           const value = token.attrGet(name)
           return value ? ` ${name}="${escapeHtml(value)}"` : ''

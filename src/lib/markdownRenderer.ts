@@ -28,6 +28,11 @@ function injectSourceLineMap(md: MarkdownIt): void {
       if (!tok.map || tok.map.length < 1) continue
       const line = tok.map[0] + 1 + offset
       tok.attrJoin('data-source-line', String(line))
+      // 嵌套代码块没有 data-md-start（只有顶层块有），用它自己的源码行范围
+      // 做原位源码编辑；end 是 1 基、不含。
+      if (tok.map.length >= 2) {
+        tok.attrJoin('data-source-line-end', String(tok.map[1] + 1 + offset))
+      }
       if (tok.level === 0 && tok.map.length >= 2) {
         // 列表等块令牌的 map 会把后面的空行也算进去；块编辑只应替换块本身，
         // 不能吞掉块与下一块之间的空行分隔。这里把尾部空行从范围里裁掉。
@@ -54,7 +59,7 @@ function injectFenceSourceLine(md: MarkdownIt): void {
   md.renderer.rules.fence = function (tokens, idx, options, env, self) {
     const html = defaultFence(tokens, idx, options, env, self)
     const tok = tokens[idx]
-    const attrs = ['data-source-line', 'data-md-start', 'data-md-end', 'data-md-block-id']
+    const attrs = ['data-source-line', 'data-source-line-end', 'data-md-start', 'data-md-end', 'data-md-block-id']
       .map((name) => {
         const value = tok.attrGet(name)
         return value ? ` ${name}="${value}"` : ''

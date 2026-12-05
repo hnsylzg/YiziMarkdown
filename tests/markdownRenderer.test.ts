@@ -19,6 +19,11 @@ test('source ranges include front matter lines', () => {
   assert.match(html, /<h1[^>]*data-source-line="5"/)
 })
 
+test('nested fences carry their own source line range', () => {
+  const html = renderMarkdown('> ```js\n> const x = 1\n> ```\n')
+  assert.match(html, /<pre[^>]*data-source-line="1"[^>]*data-source-line-end="4"/)
+})
+
 test('fence range is absolute after front matter', () => {
   const html = renderMarkdown('---\ntitle: x\n---\n\n```js\ncode\n```\n')
   assert.match(html, /<pre[^>]*data-source-line="5"[^>]*data-md-start="5"[^>]*data-md-end="8"/)

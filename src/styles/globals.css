@@ -1147,26 +1147,26 @@ a {
   background: var(--editor-surface);
   box-shadow: inset 0 0 0 1px var(--editor-accent);
   overflow: hidden;
+  /* 引用块可能继承斜体 / 颜色；展开编辑器统一回正文字体 */
+  font-style: normal;
+  color: var(--editor-text);
 }
 
-.visual-code-source-input {
-  display: block;
-  box-sizing: border-box;
-  width: 100%;
-  min-height: 3.5em;
-  max-height: 70vh;
-  padding: 1em;
-  border: none;
-  outline: none;
+.visual-code-source .cm-editor {
   background: transparent;
-  color: var(--editor-text);
-  font-family: var(--font-mono);
-  font-size: 0.9em;
-  line-height: 1.6;
-  white-space: pre;
+}
+
+.visual-code-source .cm-scroller {
+  max-height: 70vh;
   overflow: auto;
-  resize: vertical;
-  tab-size: 2;
+}
+
+/* 行内代码：光标进入时像旧实时视图一样在两侧显示反引号（纯视觉，不改源码） */
+.editor-content code.visual-inline-code-active::before,
+.editor-content code.visual-inline-code-active::after {
+  content: '`';
+  opacity: 0.45;
+  font-weight: 400;
 }
 
 /* 代码块 / 目录块的悬浮控件：右上角图标，悬停显现，无背景条 */

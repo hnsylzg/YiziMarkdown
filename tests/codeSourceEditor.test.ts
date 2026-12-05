@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { caretOffsetForCodeLine, codeSourceAt, planCodeSourceEdit } from '../src/lib/codeSourceEditor.ts'
+import {
+  applyCodeSourcePrefix, caretOffsetForCodeLine, codeSourceAt, planCodeSourceEdit, splitCodeSourcePrefix,
+} from '../src/lib/codeSourceEditor.ts'
 
 const content = '# Title\n\n```ts\nconst a = 1\n```\n\nAfter'
 
@@ -48,4 +50,19 @@ test('caretOffsetForCodeLine handles an empty body between the fences', () => {
 
 test('caretOffsetForCodeLine without a fence returns the start', () => {
   assert.equal(caretOffsetForCodeLine('plain', 0), 0)
+})
+
+test('nested code source prefixes round-trip', () => {
+  const quote = splitCodeSourcePrefix('> ```js\n> const x = 1\n> ```')
+  assert.equal(quote.prefix, '> ')
+  assert.equal(quote.body, '```js\nconst x = 1\n```')
+  assert.equal(applyCodeSourcePrefix(quote.body, quote.prefix), '> ```js\n> const x = 1\n> ```')
+
+  const list = splitCodeSourcePrefix('  ```js\n  const x = 1\n  ```')
+  assert.equal(list.prefix, '  ')
+  assert.equal(list.body, '```js\nconst x = 1\n```')
+
+  const top = splitCodeSourcePrefix('```js\nconst x = 1\n```')
+  assert.equal(top.prefix, '')
+  assert.equal(top.body, '```js\nconst x = 1\n```')
 })

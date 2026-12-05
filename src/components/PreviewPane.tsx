@@ -11,8 +11,9 @@ import { toggleTaskAtLine, isTaskLine } from '../lib/taskList'
 import { LINE_NUMBERS_ICON, withCodeLineNumbers } from '../lib/codeBlockLines'
 import { createVisualEditor, type VisualCommit, type VisualEditorHandle } from '../lib/visualEditorController'
 import { createVisualUndo, type VisualSnapshot } from '../lib/visualUndo'
-import { blockLineOffsets, normalizeLineEndings, readBlockRange, type PreviewBlockRange } from '../lib/previewSourceMap'
-import { caretOffsetForCodeLine, codeSourceAt, planCodeSourceEdit } from '../lib/codeSourceEditor'
+import { blockLineOffsets, normalizeLineEndings, parseBlockRange, type PreviewBlockRange } from '../lib/previewSourceMap'
+import { applyCodeSourcePrefix, codeSourceAt, planCodeSourceEdit, splitCodeSourcePrefix } from '../lib/codeSourceEditor'
+import { createCodeSourceEditor } from '../lib/visualCodeSourceEditor'
 
 interface PreviewPaneProps {
   content: string
@@ -63,6 +64,15 @@ function setFenceLanguage(
   const info = [newLang.trim(), rest].filter(Boolean).join(' ')
   lines[idx] = `${m[1]}${fence}${info ? ' ' + info : ''}`
   return lines.join('\n')
+}
+
+/**
+ * 代码块可编辑的源码范围：顶层代码块用 data-md-start/end，
+ * 引用 / 列表里的嵌套代码块没有顶层映射，退回自己的 data-source-line/end。
+ */
+function sourceEditRange(el: Element): PreviewBlockRange | null {
+  return parseBlockRange(el.getAttribute('data-md-start'), el.getAttribute('data-md-end'))
+    ?? parseBlockRange(el.getAttribute('data-source-line'), el.getAttribute('data-source-line-end'))
 }
 
 function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, onVisualRestore, enabledPlugins = [], pluginConfigs = {}, onToast, themeRevision = 0 }: PreviewPaneProps) {
@@ -116,8 +126,9 @@ function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, o
   // 因为恢复后的 HTML 可能与 debouncedContent 相同，React 会跳过属性更新。
   const [renderEpoch, setRenderEpoch] = useState(0)
 
-  // 代码块 / Mermaid 的「点击展开源码」：在渲染块原位置插入 textarea，
-  // 编辑时持续写回源码（保存/自动保存永远看到最新内容），失焦或 Ctrl+Enter 收起。
+  // 代码块 / Mermaid 的「点击展开源码」：在渲染块原位置挂一个带语法高亮的
+  // 轻量 CodeMirror；编辑时持续写回源码（保存/自动保存永远看到最新内容），
+  // 失焦或 Ctrl+Enter 收起，Esc 取消。
   interface CodeSourceEditState {
     index: number
     lineIndex: number
@@ -131,6 +142,8 @@ function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, o
     range: PreviewBlockRange
     originalSource: string
     lastSource: string
+    /** 引用 / 列表的结构前缀（如 `> `）；顶层代码块为空 */
+    prefix: string
     changed: boolean
     undoMark: number
   }
@@ -297,12 +310,12 @@ function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, o
       const block = target.closest<HTMLElement>('pre, .mermaid')
       const surface = surfaceRef.current
       if (!block || !surface || !surface.contains(block)) return
-      const range = readBlockRange(block)
+      const range = sourceEditRange(block)
       if (!range) return
       const view = codeSourceAt(contentRef.current, range)
       if (!view) return
       const blocks = Array.from(surface.querySelectorAll<HTMLElement>('pre, .mermaid'))
-        .filter((el) => readBlockRange(el))
+        .filter((el) => sourceEditRange(el))
       const index = blocks.indexOf(block)
       if (index < 0) return
       let lineIndex = -1
@@ -328,19 +341,28 @@ function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, o
     const surface = surfaceRef.current
     if (!surface || !codeSourceEdit || !onVisualCommit) return
     const blocks = Array.from(surface.querySelectorAll<HTMLElement>('pre, .mermaid'))
-      .filter((el) => readBlockRange(el))
+      .filter((el) => sourceEditRange(el))
     const block = blocks[codeSourceEdit.index]
     if (!block) return
-    const range = readBlockRange(block)
+    const range = sourceEditRange(block)
     if (!range) return
     const view = codeSourceAt(contentRef.current, range)
     if (!view) return
+
+    // 顶层代码块保留原始源码；引用 / 列表里的代码块剥掉每行的结构前缀，
+    // 展开后看起来与顶层代码块一致，写回时统一加回。
+    const nested = !parseBlockRange(
+      block.getAttribute('data-md-start'),
+      block.getAttribute('data-md-end'),
+    )
+    const split = nested ? splitCodeSourcePrefix(view.source) : { prefix: '', body: view.source }
 
     const session: CodeSourceSession = {
       index: codeSourceEdit.index,
       range,
       originalSource: codeSourceEdit.originalSource,
       lastSource: view.source,
+      prefix: split.prefix,
       changed: false,
       undoMark: codeSourceEdit.undoMark,
     }
@@ -351,15 +373,6 @@ function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, o
     wrap.className = 'visual-code-source'
     wrap.setAttribute('data-visual-code-source', '')
     wrap.setAttribute('contenteditable', 'false')
-    const textarea = document.createElement('textarea')
-    textarea.className = 'visual-code-source-input'
-    textarea.value = view.source
-    textarea.spellcheck = false
-    textarea.setAttribute('wrap', 'off')
-    textarea.setAttribute('autocomplete', 'off')
-    textarea.setAttribute('autocapitalize', 'off')
-    textarea.rows = Math.min(40, Math.max(3, view.source.split('\n').length))
-    wrap.appendChild(textarea)
     block.after(wrap)
     codeSourceOverlayRef.current = wrap
 
@@ -398,12 +411,12 @@ function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, o
       }
     }
 
-    const onInput = () => {
+    const onDocChanged = (value: string) => {
       const current = codeSourceSessionRef.current
       if (!current || closed) return
-      const value = textarea.value
-      if (value === current.lastSource) return
-      const plan = planCodeSourceEdit(contentRef.current, current.range, value)
+      const raw = applyCodeSourcePrefix(value, current.prefix)
+      if (raw === current.lastSource) return
+      const plan = planCodeSourceEdit(contentRef.current, current.range, raw)
       if (!plan) return
       applyVisualChange({
         from: plan.from,
@@ -414,40 +427,20 @@ function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, o
         structural: false,
       }, { pushUndo: !current.changed, force: false })
       current.range = plan.nextRange
-      current.lastSource = value
+      current.lastSource = raw
       current.changed = true
-      textarea.rows = Math.min(40, Math.max(3, value.split('\n').length))
     }
-    const onBlur = () => close('blur')
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        e.stopPropagation()
-        close('cancel')
-      } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-        e.preventDefault()
-        e.stopPropagation()
-        close('commit')
-      } else if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        e.preventDefault()
-        textarea.setRangeText('  ', textarea.selectionStart, textarea.selectionEnd, 'end')
-        onInput()
-      }
-    }
-    textarea.addEventListener('input', onInput)
-    textarea.addEventListener('blur', onBlur)
-    textarea.addEventListener('keydown', onKeyDown)
 
-    const caret = codeSourceEdit.lineIndex >= 0
-      ? caretOffsetForCodeLine(view.source, codeSourceEdit.lineIndex)
-      : view.source.length
-    textarea.focus()
-    textarea.setSelectionRange(caret, caret)
+    const editor = createCodeSourceEditor({
+      parent: wrap,
+      doc: split.body,
+      lineIndex: codeSourceEdit.lineIndex,
+      onDocChanged,
+      onClose: close,
+    })
 
     return () => {
-      textarea.removeEventListener('input', onInput)
-      textarea.removeEventListener('blur', onBlur)
-      textarea.removeEventListener('keydown', onKeyDown)
+      editor.destroy()
       wrap.remove()
       block.classList.remove('visual-code-source-hidden')
       if (codeSourceOverlayRef.current === wrap) codeSourceOverlayRef.current = null
@@ -843,6 +836,33 @@ function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, o
       surface.appendChild(empty)
     }
   }, [renderedHtml, renderEpoch, currentTheme, isDark, themeRevision, enabledPlugins, pluginConfigs, pluginsReady])
+
+  // 行内代码：光标进入时显示反引号（旧实时视图的显形方式）；只加类，不动 DOM 文本。
+  useEffect(() => {
+    const surface = surfaceRef.current
+    if (!surface || !onVisualCommit) return
+    const clear = () => surface
+      .querySelectorAll<HTMLElement>('code.visual-inline-code-active')
+      .forEach((el) => el.classList.remove('visual-inline-code-active'))
+    const onSelectionChange = () => {
+      const sel = window.getSelection()
+      const anchor = sel?.anchorNode ?? null
+      const el = anchor
+        ? anchor.nodeType === 1 ? anchor as Element : anchor.parentElement
+        : null
+      const code = el?.closest('code') ?? null
+      const active = code && surface.contains(code) && !code.closest('pre') ? code : null
+      surface.querySelectorAll<HTMLElement>('code.visual-inline-code-active').forEach((node) => {
+        if (node !== active) node.classList.remove('visual-inline-code-active')
+      })
+      if (active) active.classList.add('visual-inline-code-active')
+    }
+    document.addEventListener('selectionchange', onSelectionChange)
+    return () => {
+      document.removeEventListener('selectionchange', onSelectionChange)
+      clear()
+    }
+  }, [onVisualCommit, renderedHtml, renderEpoch])
 
   // 撤销/重做或结构编辑重建 DOM 后，把光标放回快照里的块（可带文本偏移）
   useEffect(() => {
