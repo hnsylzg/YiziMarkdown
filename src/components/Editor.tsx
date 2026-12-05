@@ -6,7 +6,7 @@ import { defaultHighlightStyle, syntaxHighlighting, indentOnInput, bracketMatchi
 import { defaultKeymap, history, historyKeymap, indentWithTab, undo, redo } from '@codemirror/commands'
 import { search, searchKeymap, highlightSelectionMatches, closeSearchPanel } from '@codemirror/search'
 import { autocompletion, completionKeymap } from '@codemirror/autocomplete'
-import { Search, X, Replace as ReplaceIcon, ChevronUp, ChevronDown, Sparkles, Code } from 'lucide-react'
+import { Search, X, Replace as ReplaceIcon, ChevronUp, ChevronDown } from 'lucide-react'
 import { languages } from '@codemirror/language-data'
 import { useSettingsStore } from '../stores/settingsStore'
 import { useEditorStore } from '../stores/editorStore'
@@ -339,8 +339,12 @@ function taskListEnter(view: EditorView): boolean {
 const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearchToggle, isSearchOpen: externalSearchOpen, layout: externalLayout, onCursorChange, onToast, themeRevision = 0 }, ref) => {
   const { t } = useI18n()
 
+  const workspaceRef = useRef<HTMLDivElement>(null)
   const sourcePaneRef = useRef<HTMLDivElement>(null)
   const livePaneRef = useRef<HTMLDivElement>(null)
+  const [splitRatio, setSplitRatio] = useState(0.5)
+  const [splitterDragging, setSplitterDragging] = useState(false)
+  const SPLITTER_PX = 7
   const editorRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<EditorView | null>(null)
   // 可视化栏 = 旧实时编辑器（CodeMirror + live widgets）；源码栏与它各一份 EditorView。
@@ -1504,34 +1508,57 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
     }
   }, [onToast])
 
-  /**
-   * 栏内“对方的开关”：
-   *   · 源码栏的按钮控制可视化栏：隐藏中 → 并排打开；已打开 → 收起可视化。
-   *   · 可视化栏的按钮控制源码栏，方向相反。
-   * 顶部三态控件仍是布局状态源，这里只做上下文快捷操作。
-   */
-  const toggleOtherPane = useCallback((pane: 'source' | 'visual') => {
-    const current = layoutRef.current
-    if (pane === 'source') {
-      useEditorStore.getState().updateLayout(current === 'split' ? 'source' : 'split')
-      activePaneRef.current = 'source'
-      requestAnimationFrame(() => viewRef.current?.focus())
-    } else {
-      useEditorStore.getState().updateLayout(current === 'split' ? 'visual' : 'split')
-      activePaneRef.current = 'visual'
-      requestAnimationFrame(() => liveViewRef.current?.focus())
+  // 分栏拖动：经典两栏编辑器用一条可拖拽分隔条调整比例，双击回到 50/50。
+  const handleSplitterPointerDown = (e: React.PointerEvent) => {
+    e.preventDefault()
+    const workspace = workspaceRef.current
+    if (!workspace) return
+    setSplitterDragging(true)
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+
+    const onMove = (ev: PointerEvent) => {
+      const rect = workspace.getBoundingClientRect()
+      const available = Math.max(1, rect.width - SPLITTER_PX)
+      const ratio = (ev.clientX - rect.left - SPLITTER_PX / 2) / available
+      setSplitRatio(Math.min(0.8, Math.max(0.2, ratio)))
     }
-  }, [])
+    const finish = () => {
+      setSplitterDragging(false)
+      document.body.style.cursor = ''
+      document.body.style.userSelect = ''
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', finish)
+      window.removeEventListener('pointercancel', finish)
+      requestAnimationFrame(() => {
+        viewRef.current?.requestMeasure()
+        liveViewRef.current?.requestMeasure()
+      })
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', finish)
+    window.addEventListener('pointercancel', finish)
+  }
+
+  useEffect(() => {
+    const id = requestAnimationFrame(() => {
+      viewRef.current?.requestMeasure()
+      liveViewRef.current?.requestMeasure()
+    })
+    return () => cancelAnimationFrame(id)
+  }, [splitRatio])
 
   return (
     <div className="editor-container h-full flex flex-col">
-      <div className="flex-1 overflow-hidden flex relative">
+      <div ref={workspaceRef} className="flex-1 overflow-hidden flex relative">
         {/* 源码栏：永远挂载（折叠时只隐藏，不销毁）——撤销、搜索、块编辑都依赖它 */}
         <div
           ref={sourcePaneRef}
           className="editor-pane"
           style={{
-            flex: layout === 'split' ? '1 1 0%' : layout === 'source' ? '1 1 100%' : '0 0 0%',
+            flex: layout === 'split'
+              ? `0 0 calc(${splitRatio * 100}% - ${splitRatio * SPLITTER_PX}px)`
+              : layout === 'source' ? '1 1 100%' : '0 0 0%',
             minWidth: 0,
             minHeight: 0,
             overflow: 'hidden',
@@ -1546,20 +1573,18 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
             className="cm-editor-container"
             style={{ width: '100%', height: '100%' }}
           />
-          {layout !== 'visual' && (
-            <button
-              type="button"
-              className={`pane-switch-btn ${layout === 'split' ? 'is-on' : ''}`}
-              onClick={() => toggleOtherPane('source')}
-              title={`${t('tabbar.liveTitle')} · ${layout === 'split' ? t('common.close') : t('common.open')}`}
-              aria-pressed={layout === 'split'}
-            >
-              <Sparkles size={14} />
-            </button>
-          )}
         </div>
-        {/* 分割线 */}
-        {layout === 'split' && <div style={{ width: 1, flexShrink: 0, background: 'var(--editor-border)' }} />}
+        {/* 经典两栏编辑器：一条可拖拽分隔条，拖动调整比例，双击回到 50/50 */}
+        {layout === 'split' && (
+          <div
+            className={`editor-splitter ${splitterDragging ? 'is-dragging' : ''}`}
+            role="separator"
+            aria-orientation="vertical"
+            onPointerDown={handleSplitterPointerDown}
+            onDoubleClick={() => setSplitRatio(0.5)}
+            title={t('tabbar.splitTitle')}
+          />
+        )}
         {/* 斜杠菜单 */}
         {slashMenuVisible && (
           <SlashMenu
@@ -1601,17 +1626,6 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
             className="cm-editor-container"
             style={{ width: '100%', height: '100%' }}
           />
-          {layout !== 'source' && (
-            <button
-              type="button"
-              className={`pane-switch-btn ${layout === 'split' ? 'is-on' : ''}`}
-              onClick={() => toggleOtherPane('visual')}
-              title={`${t('tabbar.sourceTitle')} · ${layout === 'split' ? t('common.close') : t('common.open')}`}
-              aria-pressed={layout === 'split'}
-            >
-              <Code size={14} />
-            </button>
-          )}
         </div>
 
         {/* 导出 / DOCX 高亮仍读预览渲染：保留一份不可见的 PreviewPane。 */}
