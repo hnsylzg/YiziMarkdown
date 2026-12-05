@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
-import { X, Home, Code, Check, Sparkles, Presentation, ChevronsRight, FilePlus2 } from 'lucide-react'
+import { X, Home, Code, Check, Sparkles, Presentation, ChevronsRight, FilePlus2, Columns2 } from 'lucide-react'
 import { useEditorStore, SaveStatus } from '../stores/editorStore'
-import { DEFAULT_EDITOR_LAYOUT, toggleSourcePane, toggleVisualPane } from '../lib/editorLayout'
+import { DEFAULT_EDITOR_LAYOUT } from '../lib/editorLayout'
 import { useI18n } from '../i18n'
 import { remoteTooltipPath } from '../lib/remotePath'
 import { openContextMenu } from './ContextMenu'
@@ -360,23 +360,39 @@ export default function TabBar({ onNew, onPresent }: TabBarProps) {
 
       {activeTabId && (
         <div className="flex items-center shrink-0 tab-view-modes">
-          <button
-            onClick={() => useEditorStore.getState().updateLayout(toggleSourcePane(layout))}
-            className={`tab-view-btn ${layout === 'source' || layout === 'split' ? 'tab-view-active' : ''}`}
-            title={t('tabbar.sourceTitle')}
+          <div
+            className="tab-view-segment"
+            role="group"
+            aria-label={[t('tabbar.sourceTitle'), t('tabbar.splitTitle'), t('tabbar.liveTitle')].join(' / ')}
           >
-            <Code size={14} /><span>{t('tabbar.sourceMode')}</span>
-          </button>
-          <button
-            onClick={() => useEditorStore.getState().updateLayout(toggleVisualPane(layout))}
-            className={`tab-view-btn ${layout === 'visual' || layout === 'split' ? 'tab-view-active' : ''}`}
-            title={t('tabbar.liveTitle')}
-          >
-            <Sparkles size={14} /><span>{t('tabbar.liveMode')}</span>
-          </button>
+            <button
+              onClick={() => useEditorStore.getState().updateLayout('source')}
+              className={`tab-view-btn ${layout === 'source' ? 'tab-view-active' : ''}`}
+              aria-pressed={layout === 'source'}
+              title={`${t('tabbar.sourceTitle')} · F3`}
+            >
+              <Code size={14} /><span>{t('tabbar.sourceMode')}</span>
+            </button>
+            <button
+              onClick={() => useEditorStore.getState().updateLayout('split')}
+              className={`tab-view-btn ${layout === 'split' ? 'tab-view-active' : ''}`}
+              aria-pressed={layout === 'split'}
+              title={`${t('tabbar.splitTitle')} · F3`}
+            >
+              <Columns2 size={14} /><span>{t('tabbar.splitMode')}</span>
+            </button>
+            <button
+              onClick={() => useEditorStore.getState().updateLayout('visual')}
+              className={`tab-view-btn ${layout === 'visual' ? 'tab-view-active' : ''}`}
+              aria-pressed={layout === 'visual'}
+              title={`${t('tabbar.liveTitle')} · F3`}
+            >
+              <Sparkles size={14} /><span>{t('tabbar.liveMode')}</span>
+            </button>
+          </div>
           <button
             onClick={onPresent}
-            className="tab-view-btn"
+            className="tab-view-btn tab-present-btn"
             title={t('tabbar.presentTitle')}
           >
             <Presentation size={14} /><span>{t('tabbar.present')}</span>
