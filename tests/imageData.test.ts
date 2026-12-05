@@ -15,14 +15,14 @@ test('inline SVG data URI renders as <img>, keeps surrounding text in one paragr
   const html = renderMarkdown(`before ![pic](${SVG}) after`)
   assert.match(html, /<p[^>]*>before <img [^>]*src="data:image\/svg\+xml;base64,/)
   assert.match(html, /after<\/p>/)
-  assert.ok(!html.includes('!['), html)
+  assert.ok(!html.replace(/<img[^>]*>/g, '').includes('!['), html)
 })
 
 test('reference-style image resolves when the definition is an SVG data URI', () => {
   const html = renderMarkdown(`![ref][pic]\n\n[pic]: ${SVG} "title"`)
   assert.match(html, /<img [^>]*src="data:image\/svg\+xml;base64,/)
   assert.match(html, /alt="ref"/)
-  assert.ok(!html.includes('![ref]'), html)
+  assert.ok(!html.replace(/<img[^>]*>/g, '').includes('![ref]'), html)
 })
 
 test('collapsed reference image works', () => {

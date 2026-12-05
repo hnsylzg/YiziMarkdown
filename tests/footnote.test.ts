@@ -11,7 +11,7 @@ import { renderMarkdown } from '../src/lib/markdownRenderer.ts'
 
 test('脚注引用渲染为上标链接，指向文末定义锚点', () => {
   const html = renderMarkdown('正文论述[^1]。\n\n[^1]: Vaswani A, et al. 2017.')
-  assert.match(html, /<sup class="footnote-ref"><a href="#fn1" id="fnref1">\[1\]<\/a><\/sup>/)
+  assert.match(html, /<sup[^>]*class="footnote-ref"[^>]*><a href="#fn1" id="fnref1">\[1\]<\/a><\/sup>/)
 })
 
 test('引用在选区里与普通文本共存（上标包裹内联内容）', () => {

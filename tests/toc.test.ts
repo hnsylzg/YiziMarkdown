@@ -21,17 +21,18 @@ const SRC = '# 主标题\n\n[toc]\n\n## 一、**加粗** 与 `代码`\n\n### 小
 
 test('[toc] 渲染成正文目录，且链接指向真实标题 id', () => {
   const html = renderMarkdown(SRC)
-  assert.match(html, /<nav class="markdown-toc">/, html)
+  assert.match(html, /<nav[^>]*class="markdown-toc"/, html)
   assert.match(html, /<a class="markdown-toc__link" href="#主标题">主标题<\/a>/, html)
   // 标题 id 由渲染器生成：加粗/代码标记被剥掉
   assert.match(html, /<a class="markdown-toc__link" href="#一-加粗-与-代码">一、加粗 与 代码<\/a>/, html)
   assert.match(html, /id="一-加粗-与-代码"/, html)
-  assert.ok(!html.includes('[toc]'), `占位符未被替换：${html}`)
+  // data-md-source 属性里会保留占位符原文；可见正文里不应再有
+  assert.ok(!html.replace(/<[^>]*>/g, '').includes('[toc]'), `占位符未被替换：${html}`)
 })
 
 test('[[toc]] 等价于 [toc]', () => {
   const html = renderMarkdown('# A\n\n[[toc]]\n')
-  assert.match(html, /<nav class="markdown-toc">/, html)
+  assert.match(html, /<nav[^>]*class="markdown-toc"/, html)
   assert.ok(!html.includes('[[toc]]'), html)
 })
 
