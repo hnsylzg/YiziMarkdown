@@ -30,6 +30,7 @@ import { headingFoldExtension } from '../lib/cm-heading-fold'
 import { slashMenuExtension, slashMenuState, showSlashMenu, hideSlashMenu, slashMenuAction } from '../lib/cm-slash-menu'
 import { COLUMN_REGION_SNIPPET, COLUMN_REGION_CURSOR } from '../lib/slides'
 import { selectionToolbarExtension, type SelectionToolbarInfo } from '../lib/cm-selection-toolbar'
+import type { VisualCommit } from '../lib/visualEditorController'
 import SlashMenu from './SlashMenu'
 import SelectionToolbar from './SelectionToolbar'
 import PreviewPane from './PreviewPane'
@@ -632,6 +633,20 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
       requestAnimationFrame(() => { syncGuardRef.current = false })
     }, 100)
   }, [layout, getPreviewLines, findNearestLine])
+
+  // 可视化栏的块编辑提交：写回权威源码视图（不进入 CM 历史；可视化栏自己负责撤销）。
+  const handleVisualCommit = useCallback((change: VisualCommit) => {
+    const view = viewRef.current
+    if (!view) return
+    const len = view.state.doc.length
+    const from = Math.max(0, Math.min(change.from, len))
+    const to = Math.max(from, Math.min(change.to, len))
+    if (from === to && change.insert === '') return
+    view.dispatch({
+      changes: { from, to, insert: change.insert },
+      annotations: Transaction.addToHistory.of(false),
+    })
+  }, [])
 
   // 布局切换后 CodeMirror 的宽度从 0 恢复到可见：下一帧重测一次，避免点击坐标/滚动沿用隐藏时的尺寸。
   useEffect(() => {
@@ -1526,7 +1541,7 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
             pointerEvents: layout === 'source' ? 'none' : 'auto',
           }}
         >
-          <PreviewPane content={content} currentTheme={currentTheme} onContentChange={onChange} enabledPlugins={enabledPlugins} pluginConfigs={pluginConfigs} onToast={onToast} themeRevision={themeRevision} />
+          <PreviewPane content={content} currentTheme={currentTheme} onContentChange={onChange} onVisualCommit={handleVisualCommit} enabledPlugins={enabledPlugins} pluginConfigs={pluginConfigs} onToast={onToast} themeRevision={themeRevision} />
         </div>
 
         {/* 正文列宽度拖拽手柄：默认隐藏，鼠标移到正文列边缘才渐显（见组件内注释）。

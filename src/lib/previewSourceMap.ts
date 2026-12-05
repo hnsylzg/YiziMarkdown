@@ -47,3 +47,25 @@ export function replaceBlockSource(
   const after = lines.slice(range.end - 1)
   return [...before, ...markdown.split('\n'), ...after].join('\n')
 }
+
+/**
+ * 把 1 基、end 不含的行范围换算成字符区间。
+ * 区间**不包含**块最后一行的换行符：替换块时保留它与下一行之间的空行分隔。
+ * 块内部的行间换行照常包含。
+ */
+export function blockLineOffsets(
+  content: string,
+  range: PreviewBlockRange,
+): { from: number; to: number } | null {
+  const lines = content.split('\n')
+  if (range.start < 1 || range.end <= range.start) return null
+  if (range.end > lines.length + 1) return null
+  let from = 0
+  for (let i = 0; i < range.start - 1; i++) from += lines[i].length + 1
+  let to = from
+  for (let i = range.start - 1; i < range.end - 1; i++) {
+    to += lines[i].length
+    if (i < range.end - 2) to += 1
+  }
+  return { from, to }
+}

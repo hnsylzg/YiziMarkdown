@@ -33,3 +33,13 @@ test('parseBlockRange parses and validates attributes', () => {
   assert.equal(parseBlockRange('5', '4'), null)
   assert.equal(parseBlockRange('x', '6'), null)
 })
+
+import { blockLineOffsets } from '../src/lib/previewSourceMap.ts'
+
+test('blockLineOffsets maps 1-based block ranges to character offsets', () => {
+  const content = '# T\n\nold\n\nkeep\n'
+  assert.deepEqual(blockLineOffsets(content, { start: 3, end: 4 }), { from: 5, to: 8 })
+  assert.deepEqual(blockLineOffsets(content, { start: 5, end: 6 }), { from: 10, to: 14 })
+  assert.equal(blockLineOffsets(content, { start: 0, end: 1 }), null)
+  assert.equal(blockLineOffsets(content, { start: 4, end: 3 }), null)
+})

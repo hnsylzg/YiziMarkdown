@@ -9,11 +9,14 @@ import { invokeTauri } from '../lib/tauri'
 import { resolveLocalImageSrc } from '../lib/localImages'
 import { toggleTaskAtLine, isTaskLine } from '../lib/taskList'
 import { LINE_NUMBERS_ICON, withCodeLineNumbers } from '../lib/codeBlockLines'
+import { createVisualEditor, type VisualCommit, type VisualEditorHandle } from '../lib/visualEditorController'
 
 interface PreviewPaneProps {
   content: string
   currentTheme: string
   onContentChange?: (content: string) => void
+  /** 可视化栏的块编辑提交：Editor 负责写回权威的源码视图 */
+  onVisualCommit?: (change: VisualCommit) => void
   enabledPlugins?: string[]
   pluginConfigs?: Record<string, Record<string, unknown>>
   onToast?: (message: string) => void
@@ -57,9 +60,10 @@ function setFenceLanguage(
   return lines.join('\n')
 }
 
-function PreviewPane({ content, currentTheme, onContentChange, enabledPlugins = [], pluginConfigs = {}, onToast, themeRevision = 0 }: PreviewPaneProps) {
+function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, enabledPlugins = [], pluginConfigs = {}, onToast, themeRevision = 0 }: PreviewPaneProps) {
   const { t } = useI18n()
   const isDark = useSettingsStore((s) => s.isDark)
+  const spellCheck = useSettingsStore((s) => s.spellCheck)
   // 核心渲染器 + 插件就绪状态：变化时触发 markdown 重新渲染
   const pluginsReady = useEditorStore((s: any) => s._pluginsReady)
 
@@ -76,7 +80,19 @@ function PreviewPane({ content, currentTheme, onContentChange, enabledPlugins = 
   // 防抖渲染：150ms 内不重复触发 markdown-it
   const [debouncedContent, setDebouncedContent] = useState(content)
   const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const surfaceRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef(content)
+  contentRef.current = content
+  const commitRef = useRef(onVisualCommit)
+  commitRef.current = onVisualCommit
+  // 可视化栏自己刚提交的内容：不回灌到 debouncedContent，避免重建正在编辑的 DOM
+  const lastVisualContentRef = useRef<string | null>(null)
+  const controllerRef = useRef<VisualEditorHandle | null>(null)
   useEffect(() => {
+    if (content === lastVisualContentRef.current) {
+      lastVisualContentRef.current = null
+      return
+    }
     if (debounceTimer.current) clearTimeout(debounceTimer.current)
     debounceTimer.current = setTimeout(() => setDebouncedContent(content), 150)
     return () => { if (debounceTimer.current) clearTimeout(debounceTimer.current) }
@@ -100,6 +116,28 @@ function PreviewPane({ content, currentTheme, onContentChange, enabledPlugins = 
     return renderMarkdown(debouncedContent, pluginExtenders)
   }, [debouncedContent, pluginExtenders, pluginsReady])
   const containerRef = useRef<HTMLDivElement>(null)
+
+  // contentEditable 控制器：挂在稳定外层容器上，预览 HTML 重建后仍然有效。
+  useEffect(() => {
+    const root = containerRef.current
+    if (!root || !onVisualCommit) return
+    const controller = createVisualEditor({
+      root,
+      getContent: () => contentRef.current,
+      commit: (change) => {
+        const next = contentRef.current.slice(0, change.from) + change.insert + contentRef.current.slice(change.to)
+        contentRef.current = next
+        if (!change.structural) lastVisualContentRef.current = next
+        commitRef.current?.(change)
+      },
+    })
+    controller.attach()
+    controllerRef.current = controller
+    return () => {
+      controller.destroy()
+      controllerRef.current = null
+    }
+  }, [onVisualCommit])
 
   // 核心后处理始终执行（公式 / Mermaid）；主题或明暗变化时重渲染 Mermaid。
   useEffect(() => {
@@ -419,10 +457,27 @@ function PreviewPane({ content, currentTheme, onContentChange, enabledPlugins = 
   }, [])
   useEffect(() => { setFnPreview(null) }, [renderedHtml])
 
+  // 预览里的交互 chrome / 复杂节点不参与正文编辑：
+  // 代码块、表格、目录、脚注区、公式、Mermaid、图片、checkbox 全部标为不可编辑。
+  useEffect(() => {
+    const surface = surfaceRef.current
+    if (!surface) return
+    surface
+      .querySelectorAll(
+        'pre, table, .mermaid, .markdown-toc, .footnotes, .katex, .katex-display, img, svg, input, .footnote-ref, .code-block-actions, .code-block-lang, .code-line-number',
+      )
+      .forEach((el) => el.setAttribute('contenteditable', 'false'))
+  }, [renderedHtml, currentTheme, isDark, themeRevision, enabledPlugins, pluginConfigs, pluginsReady])
+
   return (
     <div className="min-h-full bg-[var(--editor-bg)]" ref={containerRef}>
       <div
+        ref={surfaceRef}
         className={`editor-content prose prose-lg max-w-none theme-${currentTheme}`}
+        contentEditable={!!onVisualCommit}
+        suppressContentEditableWarning
+        spellCheck={spellCheck}
+        data-visual-surface={onVisualCommit ? '' : undefined}
         // maxWidth 用内联样式是**有意为之**：各主题文件里都有
         // `.editor-content.theme-x { max-width: 800px }`（特异性 0,2,0），
         // 会盖掉 globals.css 里同名的低特异性规则；内联样式优先级更高且无需 !important，

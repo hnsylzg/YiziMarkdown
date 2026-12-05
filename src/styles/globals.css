@@ -533,6 +533,15 @@ a {
   height: 100%;
 }
 
+/* 可视化栏：正文可直接编辑，但不要在整块周围画焦框 */
+.editor-content[contenteditable='true'] {
+  outline: none;
+  cursor: text;
+}
+.editor-content [contenteditable='false'] {
+  cursor: default;
+}
+
 /* ===== 工具栏 ===== */
 .toolbar {
   height: 48px;
