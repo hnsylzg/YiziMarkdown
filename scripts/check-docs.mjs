@@ -26,8 +26,8 @@ import { fileURLToPath } from 'node:url'
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const quiet = process.argv.includes('--quiet')
 
-/** `docs/` 里**不进包**的顶层目录：发布说明只走 GitHub Releases 与官网 */
-const DOCS_EXCLUDE = ['changelog']
+/** `docs/` 里**不进包**的顶层目录：发布说明只走 GitHub Releases 与官网；superpowers 是开发流程文档 */
+const DOCS_EXCLUDE = ['changelog', 'superpowers']
 
 /** 根文件 → 包内副本（bundle.resources 的路径相对 src-tauri/） */
 const FILE_PAIRS = [
