@@ -41,6 +41,27 @@ test('undo on empty stack returns null and limit drops oldest', () => {
   assert.equal(u.undo(snap('ab')), null)
 })
 
+test('length reports the undo depth and truncate drops a session\'s snapshots', () => {
+  const u = createVisualUndo()
+  u.push(snap('a'))
+  const mark = u.length
+  u.push(snap('ab'))
+  u.push(snap('abc'))
+  assert.equal(u.length, 3)
+  u.truncate(mark)
+  assert.equal(u.length, 1)
+  assert.equal(u.undo(snap('x'))?.content, 'a')
+})
+
+test('truncate clears redo history', () => {
+  const u = createVisualUndo()
+  u.push(snap('a'))
+  u.undo(snap('ab'))
+  assert.equal(u.canRedo, true)
+  u.truncate(0)
+  assert.equal(u.canRedo, false)
+})
+
 test('clear removes both stacks', () => {
   const u = createVisualUndo()
   u.push(snap('a'))

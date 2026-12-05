@@ -1,35 +1,29 @@
 /**
  * visualEditModel.ts — 可视化栏结构编辑的纯函数。
  *
- * v1 只处理单行段落/标题：Enter 在纯文本偏移处拆成两块，Backspace/Delete
- * 把相邻两块拼回去。列表/引用/表格/代码块的结构编辑由后续任务接管。
+ * Enter 的拆分直接在 DOM 上按光标切块（见 visualEditorController.ts），
+ * 因为「渲染文本偏移」和 Markdown 偏移不是同一套坐标：加粗、链接、转义字符
+ * 与标题前缀都会让两边错位。这里只保留合并：Backspace/Delete 把相邻两块拼回去。
  */
-export function splitBlockMarkdown(markdown: string, textOffset: number): [string, string] {
-  const offset = Math.max(0, Math.min(textOffset, markdown.length))
-  if (offset === 0) return ['', markdown]
-  const heading = /^(#{1,6})[ \t]+/.exec(markdown)
-  if (heading) {
-    const prefixLen = heading[0].length
-    if (offset <= prefixLen) return ['', markdown]
-    const body = markdown.slice(prefixLen)
-    const bodyOffset = offset - prefixLen
-    let firstBody = body.slice(0, bodyOffset)
-    let secondBody = body.slice(bodyOffset)
-    // 切点前的空格归到后半段，避免第二块以词首紧贴第一块
-    if (firstBody.endsWith(' ') && secondBody && !secondBody.startsWith(' ')) {
-      firstBody = firstBody.slice(0, -1)
-      secondBody = ` ${secondBody}`
-    }
-    return [`${heading[1]} ${firstBody}`.trimEnd(), secondBody]
-  }
-  return [markdown.slice(0, offset), markdown.slice(offset)]
+
+/**
+ * 两个块合并时是否补一个空格。
+ * 只在两边都是 ASCII 字母/数字时补；中文、标点或空白边界直接相接，
+ * 避免 `你好` + `世界` 变成 `你好 世界`。
+ */
+export function mergeJoinGap(prevText: string, nextText: string): number {
+  const a = prevText.replace(/\s+$/, '')
+  const b = nextText.replace(/^\s+/, '')
+  if (!a || !b) return 0
+  return /[A-Za-z0-9]$/.test(a) && /^[A-Za-z0-9]/.test(b) ? 1 : 0
 }
 
-export function mergeBlockMarkdown(prev: string, next: string): string {
+export function mergeBlockMarkdown(prev: string, next: string, gap = 1): string {
   const a = prev.replace(/\s+$/, '')
-  const b = next.replace(/^\s+/, '')
+  let b = next.replace(/^\s+/, '')
   if (!a) return b
   if (!b) return a
-  // 块边界通常没有空格；直接拼接会把两个词粘在一起，这里补一个空格。
-  return `${a} ${b}`
+  // 被合并进来的标题不再是行首标记：去掉 # 前缀，避免它变成正文里的字面量
+  b = b.replace(/^#{1,6}[ \t]+/, '')
+  return gap > 0 ? `${a} ${b}` : `${a}${b}`
 }

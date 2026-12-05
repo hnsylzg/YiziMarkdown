@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  parseBlockRange, replaceBlockSource,
+  normalizeLineEndings, parseBlockRange, replaceBlockSource,
 } from '../src/lib/previewSourceMap.ts'
 
 test('replaceBlockSource replaces only the target block', () => {
@@ -35,6 +35,13 @@ test('parseBlockRange parses and validates attributes', () => {
 })
 
 import { blockLineOffsets } from '../src/lib/previewSourceMap.ts'
+
+test('normalizeLineEndings makes CRLF offsets match CodeMirror LF offsets', () => {
+  const crlf = '# T\r\n\r\nHello\r\n'
+  const lf = normalizeLineEndings(crlf)
+  assert.equal(lf, '# T\n\nHello\n')
+  assert.deepEqual(blockLineOffsets(lf, { start: 3, end: 4 }), { from: 5, to: 10 })
+})
 
 test('blockLineOffsets maps 1-based block ranges to character offsets', () => {
   const content = '# T\n\nold\n\nkeep\n'

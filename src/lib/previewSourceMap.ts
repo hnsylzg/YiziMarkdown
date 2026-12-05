@@ -12,6 +12,15 @@ export interface PreviewBlockRange {
   end: number
 }
 
+/**
+ * 统一行尾为 LF。
+ * CodeMirror 的文档在创建时就把 CRLF/CR 归一成 LF，而磁盘读入的正文、
+ * 预览的字符偏移都来自原始字符串；不统一就会在 CRLF 文件上把块区间算错。
+ */
+export function normalizeLineEndings(text: string): string {
+  return text.replace(/\r\n?/g, '\n')
+}
+
 const positiveInt = (value: string | null): number | null => {
   if (value == null || value.trim() === '') return null
   const n = Number(value)

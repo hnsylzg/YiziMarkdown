@@ -6,19 +6,15 @@
  * 否则成品里会出现不可编辑的按钮、行号和 contenteditable 属性。
  */
 
-const EDITING_ATTRS =
-  /\s(?:contenteditable|spellcheck|data-visual-surface|data-visual-empty)(?:="[^"]*")?/gi
-
-/** 纯字符串兜底：去掉编辑属性（保留 data-md-* / data-source-line，它们不影响外观）。 */
-export function stripEditingAttributes(html: string): string {
-  return html.replace(EDITING_ATTRS, '')
-}
-
 /** DOM 版：移除编辑 chrome，并剥掉编辑属性。 */
 export function sanitizeExportedPreview(root: ParentNode): void {
   root.querySelectorAll(
-    '.code-block-actions, .code-block-lang, .code-line-number, .fn-preview-popover, .visual-empty-placeholder',
+    '.code-block-actions, .code-block-lang, .code-line-number, .fn-preview-popover, .visual-empty-placeholder, .visual-code-source',
   ).forEach((el) => el.remove())
+  // 导出时若代码块正展开为源码编辑器，原渲染块被这个类隐藏；成品里必须恢复显示。
+  root.querySelectorAll('.visual-code-source-hidden').forEach((el) => {
+    el.classList.remove('visual-code-source-hidden')
+  })
   root.querySelectorAll('[contenteditable], [spellcheck], [data-visual-surface], [data-visual-empty]')
     .forEach((el) => {
       el.removeAttribute('contenteditable')
@@ -33,5 +29,7 @@ export function sanitizeExportedPreviewHtml(html: string): string {
   const template = document.createElement('template')
   template.innerHTML = html
   sanitizeExportedPreview(template.content)
-  return stripEditingAttributes(template.innerHTML)
+  // 只做 DOM 清洗。不要再用正则扫字符串：它会把代码示例/正文里的
+  // "contenteditable"/"spellcheck" 单词和同前缀属性名一起吃掉。
+  return template.innerHTML
 }

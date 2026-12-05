@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo } from 'react'
+import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { useSettingsStore } from '../stores/settingsStore'
 import { useEditorStore } from '../stores/editorStore'
 import { useI18n, translate, getCurrentLang } from '../i18n'
@@ -11,6 +11,8 @@ import { toggleTaskAtLine, isTaskLine } from '../lib/taskList'
 import { LINE_NUMBERS_ICON, withCodeLineNumbers } from '../lib/codeBlockLines'
 import { createVisualEditor, type VisualCommit, type VisualEditorHandle } from '../lib/visualEditorController'
 import { createVisualUndo, type VisualSnapshot } from '../lib/visualUndo'
+import { blockLineOffsets, normalizeLineEndings, readBlockRange, type PreviewBlockRange } from '../lib/previewSourceMap'
+import { caretOffsetForCodeLine, codeSourceAt, planCodeSourceEdit } from '../lib/codeSourceEditor'
 
 interface PreviewPaneProps {
   content: string
@@ -80,22 +82,32 @@ function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, o
     return sep > 0 ? tab.filePath.substring(0, sep) : null
   })
 
+  // CodeMirror 的文档行尾始终是 LF；预览的偏移计算必须用同一套字符串。
+  const normalizedContent = normalizeLineEndings(content)
   // 防抖渲染：150ms 内不重复触发 markdown-it
-  const [debouncedContent, setDebouncedContent] = useState(content)
+  const [debouncedContent, setDebouncedContent] = useState(normalizedContent)
   const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const surfaceRef = useRef<HTMLDivElement>(null)
-  const contentRef = useRef(content)
-  contentRef.current = content
+  const contentRef = useRef(normalizedContent)
+  contentRef.current = normalizedContent
   const commitRef = useRef(onVisualCommit)
   commitRef.current = onVisualCommit
   // 可视化栏自己刚提交的内容：不回灌到 debouncedContent，避免重建正在编辑的 DOM。
   // forceVisualRenderRef 用于结构变化/撤销：同样来自可视化栏，但必须重建 DOM。
   const lastVisualContentRef = useRef<string | null>(null)
   const forceVisualRenderRef = useRef(false)
+  // IME 合成期间不能重建 contentEditable：会把正在合成的文字连同候选框一起销毁。
+  const composingRef = useRef(false)
+  const deferredContentRef = useRef<string | null>(null)
   const controllerRef = useRef<VisualEditorHandle | null>(null)
   const undoRef = useRef(createVisualUndo())
   const activeBlockRef = useRef<{ start: number; end: number } | null>(null)
-  const pendingCaretRef = useRef<number | null>(null)
+  interface PendingCaret {
+    blockStart: number
+    /** 块渲染文本里的字符偏移；合并操作要落在接缝处 */
+    textOffset?: number
+  }
+  const pendingCaretRef = useRef<PendingCaret | null>(null)
   const restoreRef = useRef(onVisualRestore)
   restoreRef.current = onVisualRestore
   const undoActionRef = useRef<() => void>(() => {})
@@ -104,30 +116,114 @@ function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, o
   // 因为恢复后的 HTML 可能与 debouncedContent 相同，React 会跳过属性更新。
   const [renderEpoch, setRenderEpoch] = useState(0)
 
+  // 代码块 / Mermaid 的「点击展开源码」：在渲染块原位置插入 textarea，
+  // 编辑时持续写回源码（保存/自动保存永远看到最新内容），失焦或 Ctrl+Enter 收起。
+  interface CodeSourceEditState {
+    index: number
+    lineIndex: number
+    /** 打开时的原始源码：Esc 取消时用它回滚 */
+    originalSource: string
+    /** 打开前的撤销栈深度：取消时把本次会话压入的快照全部丢掉 */
+    undoMark: number
+  }
+  interface CodeSourceSession {
+    index: number
+    range: PreviewBlockRange
+    originalSource: string
+    lastSource: string
+    changed: boolean
+    undoMark: number
+  }
+  const [codeSourceEdit, setCodeSourceEdit] = useState<CodeSourceEditState | null>(null)
+  const codeSourceSessionRef = useRef<CodeSourceSession | null>(null)
+  const codeSourceOverlayRef = useRef<HTMLElement | null>(null)
+
+  /** 可视化栏的提交统一入口：撤销快照、内容前进、是否重建 DOM 都在这里决定。 */
+  const applyVisualChange = useCallback((
+    change: VisualCommit,
+    options: { pushUndo?: boolean; force?: boolean } = {},
+  ) => {
+    if (options.pushUndo !== false) {
+      undoRef.current.push({
+        content: contentRef.current,
+        blockStart: change.blockStart,
+        blockEnd: change.blockEnd,
+        caretTextOffset: 0,
+      })
+    }
+    const next = contentRef.current.slice(0, change.from) + change.insert + contentRef.current.slice(change.to)
+    contentRef.current = next
+    lastVisualContentRef.current = next
+    if (options.force ?? change.structural) {
+      forceVisualRenderRef.current = true
+      if (change.caretBlock != null) {
+        pendingCaretRef.current = {
+          blockStart: change.caretBlock,
+          textOffset: change.caretTextOffset ?? 0,
+        }
+      }
+    }
+    activeBlockRef.current = { start: change.blockStart, end: change.blockEnd }
+    commitRef.current?.(change)
+  }, [])
+
+  /** 立即用最新源码重建可视化 DOM（展开编辑器收起后恢复渲染块）。 */
+  const rerenderVisualNow = useCallback(() => {
+    setDebouncedContent(contentRef.current)
+    setRenderEpoch((epoch) => epoch + 1)
+  }, [])
+
   useEffect(() => {
-    const visual = content === lastVisualContentRef.current
+    const visual = normalizedContent === lastVisualContentRef.current
     lastVisualContentRef.current = null
     const force = forceVisualRenderRef.current
     forceVisualRenderRef.current = false
     if (visual && !force) return
+    // 外部更新撞上 IME 合成：先记下，compositionend 后再重建。
+    if (!visual && composingRef.current) {
+      deferredContentRef.current = normalizedContent
+      return
+    }
     // 外部（源码栏）修改：可视化撤销栈失效，避免撤销时覆盖外部内容
     if (!visual) undoRef.current.clear()
     if (visual && force) {
       // 可视化栏自己的结构变化/撤销：立即重渲染，并重挂载 DOM
-      setDebouncedContent(content)
+      setDebouncedContent(normalizedContent)
       setRenderEpoch((epoch) => epoch + 1)
       return
     }
     if (debounceTimer.current) clearTimeout(debounceTimer.current)
-    debounceTimer.current = setTimeout(() => setDebouncedContent(content), 150)
+    debounceTimer.current = setTimeout(() => setDebouncedContent(normalizedContent), 150)
     return () => { if (debounceTimer.current) clearTimeout(debounceTimer.current) }
-  }, [content])
+  }, [normalizedContent])
   // 首次立即渲染（不等防抖）
   const isFirstRender = useRef(true)
   if (isFirstRender.current) {
     isFirstRender.current = false
-    if (debouncedContent !== content) setDebouncedContent(content)
+    if (debouncedContent !== normalizedContent) setDebouncedContent(normalizedContent)
   }
+  // IME 合成状态（capture：任务 checkbox、代码语言输入框的合成也算在容器内）
+  useEffect(() => {
+    const root = containerRef.current
+    if (!root) return
+    const onStart = () => { composingRef.current = true }
+    const onEnd = () => {
+      composingRef.current = false
+      const deferred = deferredContentRef.current
+      if (deferred == null) return
+      deferredContentRef.current = null
+      undoRef.current.clear()
+      setDebouncedContent(deferred)
+      setRenderEpoch((epoch) => epoch + 1)
+    }
+    root.addEventListener('compositionstart', onStart, true)
+    root.addEventListener('compositionend', onEnd, true)
+    return () => {
+      root.removeEventListener('compositionstart', onStart, true)
+      root.removeEventListener('compositionend', onEnd, true)
+    }
+  }, [])
+
   // 所有插件只注入一次：旧实现每个插件 push 一个同样的“全部插件”扩展，
   // N 个插件会把扩展重复注入 N 次。
   const pluginExtenders = useMemo(() => {
@@ -153,7 +249,10 @@ function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, o
     contentRef.current = snapshot.content
     lastVisualContentRef.current = snapshot.content
     forceVisualRenderRef.current = true
-    pendingCaretRef.current = snapshot.blockStart
+    pendingCaretRef.current = {
+      blockStart: snapshot.blockStart,
+      textOffset: snapshot.caretTextOffset,
+    }
     restoreRef.current?.(snapshot.content, snapshot.blockStart)
   }
 
@@ -173,23 +272,7 @@ function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, o
     const controller = createVisualEditor({
       root,
       getContent: () => contentRef.current,
-      commit: (change) => {
-        undoRef.current.push({
-          content: contentRef.current,
-          blockStart: change.blockStart,
-          blockEnd: change.blockEnd,
-          caretTextOffset: 0,
-        })
-        const next = contentRef.current.slice(0, change.from) + change.insert + contentRef.current.slice(change.to)
-        contentRef.current = next
-        lastVisualContentRef.current = next
-        if (change.structural) {
-          forceVisualRenderRef.current = true
-          if (change.caretBlock != null) pendingCaretRef.current = change.caretBlock
-        }
-        activeBlockRef.current = { start: change.blockStart, end: change.blockEnd }
-        commitRef.current?.(change)
-      },
+      commit: (change) => applyVisualChange(change),
       onUndo: () => undoActionRef.current(),
       onRedo: () => redoActionRef.current(),
     })
@@ -199,7 +282,178 @@ function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, o
       controller.destroy()
       controllerRef.current = null
     }
+  }, [onVisualCommit, applyVisualChange])
+
+  // 点击渲染后的代码块 / Mermaid：在原位置展开 ``` 源码编辑（恢复旧实时视图的行为）。
+  // 代码块内部的语言标签、复制按钮、行内输入框不触发展开。
+  useEffect(() => {
+    const container = containerRef.current
+    if (!container || !onVisualCommit) return
+    const handleCodeClick = (e: MouseEvent) => {
+      if (e.button !== 0) return
+      const target = e.target as Element | null
+      if (!target?.closest) return
+      if (target.closest('.code-block-actions, .code-block-lang, .code-block-lang-input, .visual-code-source, a, input, textarea, button')) return
+      const block = target.closest<HTMLElement>('pre.hljs, .mermaid')
+      const surface = surfaceRef.current
+      if (!block || !surface || !surface.contains(block)) return
+      const range = readBlockRange(block)
+      if (!range) return
+      const view = codeSourceAt(contentRef.current, range)
+      if (!view) return
+      const blocks = Array.from(surface.querySelectorAll<HTMLElement>('pre.hljs, .mermaid'))
+        .filter((el) => readBlockRange(el))
+      const index = blocks.indexOf(block)
+      if (index < 0) return
+      let lineIndex = -1
+      if (block.tagName === 'PRE') {
+        const line = target.closest('.code-line')
+        if (line) lineIndex = Array.from(block.querySelectorAll('.code-line')).indexOf(line)
+      }
+      e.preventDefault()
+      setCodeSourceEdit({
+        index,
+        lineIndex,
+        originalSource: view.source,
+        undoMark: undoRef.current.length,
+      })
+    }
+    container.addEventListener('click', handleCodeClick)
+    return () => container.removeEventListener('click', handleCodeClick)
   }, [onVisualCommit])
+
+  // 展开编辑器本体：textarea 直接显示原始 fence 文本，输入即时写回源码。
+  // 挂在 surface 内部、渲染块之后；块本身用类隐藏（导出 sanitizer 会移除这个类）。
+  useEffect(() => {
+    const surface = surfaceRef.current
+    if (!surface || !codeSourceEdit || !onVisualCommit) return
+    const blocks = Array.from(surface.querySelectorAll<HTMLElement>('pre.hljs, .mermaid'))
+      .filter((el) => readBlockRange(el))
+    const block = blocks[codeSourceEdit.index]
+    if (!block) return
+    const range = readBlockRange(block)
+    if (!range) return
+    const view = codeSourceAt(contentRef.current, range)
+    if (!view) return
+
+    const session: CodeSourceSession = {
+      index: codeSourceEdit.index,
+      range,
+      originalSource: codeSourceEdit.originalSource,
+      lastSource: view.source,
+      changed: false,
+      undoMark: codeSourceEdit.undoMark,
+    }
+    codeSourceSessionRef.current = session
+    block.classList.add('visual-code-source-hidden')
+
+    const wrap = document.createElement('div')
+    wrap.className = 'visual-code-source'
+    wrap.setAttribute('data-visual-code-source', '')
+    wrap.setAttribute('contenteditable', 'false')
+    const textarea = document.createElement('textarea')
+    textarea.className = 'visual-code-source-input'
+    textarea.value = view.source
+    textarea.spellcheck = false
+    textarea.setAttribute('wrap', 'off')
+    textarea.setAttribute('autocomplete', 'off')
+    textarea.setAttribute('autocapitalize', 'off')
+    textarea.rows = Math.min(40, Math.max(3, view.source.split('\n').length))
+    wrap.appendChild(textarea)
+    block.after(wrap)
+    codeSourceOverlayRef.current = wrap
+
+    let closed = false
+    const close = (reason: 'blur' | 'commit' | 'cancel') => {
+      if (closed) return
+      closed = true
+      const current = codeSourceSessionRef.current
+      if (current && reason === 'cancel' && current.changed) {
+        // 输入已经即时写进源码了：取消 = 把这段范围恢复成打开时的原文
+        const offsets = blockLineOffsets(contentRef.current, current.range)
+        if (offsets) {
+          applyVisualChange({
+            from: offsets.from,
+            to: offsets.to,
+            insert: current.originalSource,
+            blockStart: current.range.start,
+            blockEnd: current.range.end,
+            structural: false,
+          }, { pushUndo: false, force: false })
+        }
+        undoRef.current.truncate(current.undoMark)
+      }
+      if (current && reason !== 'blur') {
+        pendingCaretRef.current = { blockStart: current.range.start, textOffset: 0 }
+      }
+      codeSourceSessionRef.current = null
+      setCodeSourceEdit(null)
+      if (current?.changed) {
+        rerenderVisualNow()
+      } else {
+        // 没有输入过：直接收起，不必重建整个预览
+        block.classList.remove('visual-code-source-hidden')
+        wrap.remove()
+        if (codeSourceOverlayRef.current === wrap) codeSourceOverlayRef.current = null
+      }
+    }
+
+    const onInput = () => {
+      const current = codeSourceSessionRef.current
+      if (!current || closed) return
+      const value = textarea.value
+      if (value === current.lastSource) return
+      const plan = planCodeSourceEdit(contentRef.current, current.range, value)
+      if (!plan) return
+      applyVisualChange({
+        from: plan.from,
+        to: plan.to,
+        insert: plan.insert,
+        blockStart: plan.blockStart,
+        blockEnd: plan.blockEnd,
+        structural: false,
+      }, { pushUndo: !current.changed, force: false })
+      current.range = plan.nextRange
+      current.lastSource = value
+      current.changed = true
+      textarea.rows = Math.min(40, Math.max(3, value.split('\n').length))
+    }
+    const onBlur = () => close('blur')
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        close('cancel')
+      } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault()
+        e.stopPropagation()
+        close('commit')
+      } else if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault()
+        textarea.setRangeText('  ', textarea.selectionStart, textarea.selectionEnd, 'end')
+        onInput()
+      }
+    }
+    textarea.addEventListener('input', onInput)
+    textarea.addEventListener('blur', onBlur)
+    textarea.addEventListener('keydown', onKeyDown)
+
+    const caret = codeSourceEdit.lineIndex >= 0
+      ? caretOffsetForCodeLine(view.source, codeSourceEdit.lineIndex)
+      : view.source.length
+    textarea.focus()
+    textarea.setSelectionRange(caret, caret)
+
+    return () => {
+      textarea.removeEventListener('input', onInput)
+      textarea.removeEventListener('blur', onBlur)
+      textarea.removeEventListener('keydown', onKeyDown)
+      wrap.remove()
+      block.classList.remove('visual-code-source-hidden')
+      if (codeSourceOverlayRef.current === wrap) codeSourceOverlayRef.current = null
+      if (codeSourceSessionRef.current === session) codeSourceSessionRef.current = null
+    }
+  }, [codeSourceEdit, renderedHtml, renderEpoch, onVisualCommit, applyVisualChange, rerenderVisualNow])
 
   // 核心后处理始终执行（公式 / Mermaid）；主题或明暗变化时重渲染 Mermaid。
   useEffect(() => {
@@ -210,6 +464,48 @@ function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, o
       pluginPostRender(container, enabledPlugins, pluginConfigs || {}).catch(() => {})
     }
   }, [renderedHtml, renderEpoch, currentTheme, isDark, themeRevision, enabledPlugins, pluginConfigs, pluginsReady])
+
+  // 任务项的 <label> 默认会把点击转发给 checkbox：正文无法编辑，点一下还会改勾选状态。
+  // 可视化栏里拦截 label 的默认行为，手动把光标放进任务文本。
+  useEffect(() => {
+    const container = containerRef.current
+    if (!container || !onVisualCommit) return
+    const handleTaskLabel = (e: MouseEvent) => {
+      const surface = surfaceRef.current
+      const target = e.target as Element | null
+      if (!surface || !target?.closest) return
+      if ((target as HTMLInputElement).type === 'checkbox') return
+      if (target.closest('a, input, textarea')) return
+      const label = target.closest('.task-list-item > label')
+      if (!label || !surface.contains(label)) return
+      e.preventDefault()
+      if (e.detail > 1) return
+      surface.focus()
+      const doc = document as Document & {
+        caretRangeFromPoint?: (x: number, y: number) => Range | null
+        caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null
+      }
+      let range = doc.caretRangeFromPoint?.(e.clientX, e.clientY) ?? null
+      if (!range && doc.caretPositionFromPoint) {
+        const pos = doc.caretPositionFromPoint(e.clientX, e.clientY)
+        if (pos) {
+          range = document.createRange()
+          range.setStart(pos.offsetNode, pos.offset)
+          range.collapse(true)
+        }
+      }
+      if (!range || !surface.contains(range.startContainer)) {
+        range = document.createRange()
+        range.selectNodeContents(label)
+        range.collapse(false)
+      }
+      const sel = window.getSelection()
+      sel?.removeAllRanges()
+      sel?.addRange(range)
+    }
+    container.addEventListener('click', handleTaskLabel, true)
+    return () => container.removeEventListener('click', handleTaskLabel, true)
+  }, [onVisualCommit])
 
   // 监听任务列表 checkbox 点击，同步回源码
   useEffect(() => {
@@ -228,24 +524,24 @@ function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, o
       // 不再用 textContent 全等匹配 —— 行内公式经 KaTeX 渲染后文本已经变了，
       // 行内标签/HTML、重复文案、嵌套任务都会匹配失败或串行。
       const hinted = Number(li.getAttribute('data-source-line'))
-      let next = hinted > 0 ? toggleTaskAtLine(content, hinted, isChecked) : null
+      let next = hinted > 0 ? toggleTaskAtLine(normalizedContent, hinted, isChecked) : null
       if (next == null) {
         // 兜底：按任务项在预览中的顺序号，对应源码里的第 N 个任务行
         const items = Array.from(container.querySelectorAll('li.task-list-item'))
         const index = items.indexOf(li)
         if (index >= 0) {
-          const taskLines = content.split('\n')
+          const taskLines = normalizedContent.split('\n')
             .map((line, i) => (isTaskLine(line) ? i + 1 : 0))
             .filter((n) => n > 0)
-          if (taskLines[index]) next = toggleTaskAtLine(content, taskLines[index], isChecked)
+          if (taskLines[index]) next = toggleTaskAtLine(normalizedContent, taskLines[index], isChecked)
         }
       }
-      if (next != null && next !== content) onContentChange(next)
+      if (next != null && next !== normalizedContent) onContentChange(next)
     }
 
     container.addEventListener('click', handleClick)
     return () => container.removeEventListener('click', handleClick)
-  }, [content, onContentChange])
+  }, [normalizedContent, onContentChange])
 
   // 拦截预览中的超链接点击：强制用系统默认浏览器打开，
   // 避免点击后应用内导航变成"无头浏览器"、用户不知道怎么返回。
@@ -449,8 +745,10 @@ function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, o
           langLabel.textContent = langText || 'auto'
           if (!langText) langLabel.setAttribute('data-auto', '')
           if (!save || !sourceLine) return
-          const next = setFenceLanguage(content, sourceLine, input.value.trim(), codeText)
-          if (next != null && next !== content) onContentChange?.(next)
+          // 闭包捕获的 content/sourceLine 可能已过期：改语言前始终读当前源码
+          const current = contentRef.current
+          const next = setFenceLanguage(current, sourceLine, input.value.trim(), codeText)
+          if (next != null && next !== current) onContentChange?.(next)
         }
         input.addEventListener('keydown', (e) => {
           if (e.key === 'Enter') finish(true)
@@ -459,7 +757,7 @@ function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, o
         input.addEventListener('blur', () => finish(true))
       })
     })
-  }, [renderedHtml, content, onContentChange])
+  }, [renderedHtml, normalizedContent, onContentChange])
 
   // 标记全空表格：部分主题会把 max-content / auto 的空表格缩成几个字的宽度，
   // 实时模式却是满宽。标在 DOM 上比 CSS :has 更兼容旧 WebKit（同时会带进 HTML/PDF 导出）。
@@ -526,9 +824,14 @@ function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, o
     if (!surface) return
     surface
       .querySelectorAll(
-        '.mermaid, .markdown-toc, .footnotes, .katex, .katex-display, img, svg, input, .footnote-ref, .code-block-actions, .code-block-lang, .code-line-number',
+        '.mermaid, .markdown-toc, .footnotes, .katex, .katex-block, .katex-display, [data-md-source], img, svg, input, .footnote-ref, .code-block-actions, .code-block-lang, .code-line-number, pre.hljs, .visual-code-source',
       )
       .forEach((el) => el.setAttribute('contenteditable', 'false'))
+    // 顶层没有 data-md-start 的节点（原始 HTML 块、插件节点等）暂不支持可视化编辑：
+    // 允许输入只会让内容被下一次渲染静默丢弃，直接标成不可编辑。
+    Array.from(surface.children).forEach((el) => {
+      if (!el.hasAttribute('data-md-start')) el.setAttribute('contenteditable', 'false')
+    })
 
     // 空文档：预览没有任何可点击的块。补一个可聚焦的空段落（CSS 画一个「＋」提示），
     // 用户点进去输入后，控制器会把第一行写回源码。
@@ -541,19 +844,37 @@ function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, o
     }
   }, [renderedHtml, renderEpoch, currentTheme, isDark, themeRevision, enabledPlugins, pluginConfigs, pluginsReady])
 
-  // 撤销/重做重建 DOM 后，把光标放回快照里的块首
+  // 撤销/重做或结构编辑重建 DOM 后，把光标放回快照里的块（可带文本偏移）
   useEffect(() => {
-    const blockStart = pendingCaretRef.current
-    if (blockStart == null) return
+    const pending = pendingCaretRef.current
+    if (!pending) return
     pendingCaretRef.current = null
     const surface = surfaceRef.current
     if (!surface) return
-    const block = surface.querySelector<HTMLElement>(`[data-md-start="${blockStart}"]`)
+    const block = surface.querySelector<HTMLElement>(`[data-md-start="${pending.blockStart}"]`)
     if (!block) return
     surface.focus()
     const range = document.createRange()
-    range.selectNodeContents(block)
-    range.collapse(true)
+    let remaining = pending.textOffset ?? 0
+    let placed = false
+    if (remaining > 0) {
+      const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT)
+      let node: Node | null
+      while ((node = walker.nextNode())) {
+        const len = node.nodeValue?.length ?? 0
+        if (remaining <= len) {
+          range.setStart(node, remaining)
+          range.collapse(true)
+          placed = true
+          break
+        }
+        remaining -= len
+      }
+    }
+    if (!placed) {
+      range.selectNodeContents(block)
+      range.collapse((pending.textOffset ?? 0) > 0 ? false : true)
+    }
     const sel = window.getSelection()
     sel?.removeAllRanges()
     sel?.addRange(range)
@@ -601,6 +922,9 @@ function replaceBrokenImage(img: HTMLImageElement): void {
   span.className = 'img-broken'
   span.textContent = alt || `[${translate(getCurrentLang(), 'live.imageLoadFailed')}]`
   span.title = img.getAttribute('src') || ''
+  // 保留原始 Markdown：后续编辑所在段落时不会把图片引用丢掉
+  const source = img.getAttribute('data-md-source')
+  if (source) span.setAttribute('data-md-source', source)
   img.replaceWith(span)
 }
 

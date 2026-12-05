@@ -12,6 +12,7 @@ const el = (
 
 test('plain text escapes Markdown punctuation', () => {
   assert.equal(serializeInline([t('a *b* [c]')]), 'a \\*b\\* \\[c\\]')
+  assert.equal(serializeInline([t('wow!')]), 'wow!')
 })
 
 test('strong/em/del/code serialize with Markdown markers', () => {
@@ -43,6 +44,14 @@ test('nodes with data-md-source keep the original Markdown', () => {
   assert.equal(
     serializeInline([el('span', [t('rendered')], { 'data-md-source': '^x^' })]),
     '^x^',
+  )
+})
+
+test('unknown inline HTML is re-emitted instead of flattened', () => {
+  assert.equal(serializeInline([el('u', [t('under')])]), '<u>under</u>')
+  assert.equal(
+    serializeInline([el('kbd', [t('Ctrl')], { style: 'color: red' })]),
+    '<kbd style="color: red">Ctrl</kbd>',
   )
 })
 
@@ -107,12 +116,103 @@ test('code fences keep language and text', () => {
   assert.equal(serializeVisualBlock(pre), '```js\nconst x = 1\n```')
 })
 
-test('tables serialize to GFM', () => {
-  const table = el('table', [
-    el('thead', [el('tr', [el('th', [t('a')]), el('th', [t('b')])])]),
-    el('tbody', [el('tr', [el('td', [t('1')]), el('td', [t('2')])])]),
+test('code line wrappers serialize back to multiple lines without ZWSP', () => {
+  const line = (number: string, text: string) => el('span', [
+    el('span', [t(number)], { class: 'code-line-number' }),
+    el('span', [t(text)], { class: 'code-line-content' }),
+  ], { class: 'code-line' })
+  const pre = el('pre', [
+    el('code', [
+      line('1', 'const a = 1'),
+      line('2', ''),
+      line('3', '​'),
+      line('4', 'const b = 2'),
+    ]),
+  ], { class: 'hljs', 'data-lang': 'js' })
+  assert.equal(serializeVisualBlock(pre), '```js\nconst a = 1\n\n\nconst b = 2\n```')
+})
+
+test('unlabeled code fences do not gain an "auto" language', () => {
+  const pre = el('pre', [
+    el('code', [el('span', [t('plain')], { class: 'code-line-content' })]),
+  ], { class: 'hljs', 'data-lang': 'auto' })
+  assert.equal(serializeVisualBlock(pre), '```\nplain\n```')
+})
+
+test('code fences grow when the content contains a backtick fence', () => {
+  const pre = el('pre', [
+    el('code', [
+      el('span', [el('span', [t('```')], { class: 'code-line-content' })], { class: 'code-line' }),
+      el('span', [el('span', [t('x')], { class: 'code-line-content' })], { class: 'code-line' }),
+    ]),
+  ], { class: 'hljs', lang: 'text' })
+  assert.equal(serializeVisualBlock(pre), '````\n```\nx\n````')
+})
+
+test('blockquotes recurse into nested block structures', () => {
+  const quote = el('blockquote', [
+    el('p', [t('intro')]),
+    el('ul', [
+      el('li', [el('p', [t('a')])]),
+      el('li', [el('p', [t('b')])]),
+    ]),
   ])
-  assert.equal(serializeVisualBlock(table), '| a | b |\n| --- | --- |\n| 1 | 2 |')
+  assert.equal(serializeVisualBlock(quote), '> intro\n> \n> - a\n> - b')
+})
+
+test('alerts recurse into nested block structures', () => {
+  const alert = el('blockquote', [
+    el('p', [t('Note')], { class: 'md-alert-title' }),
+    el('p', [t('body')]),
+    el('ul', [el('li', [el('p', [t('a')])])]),
+  ], { class: 'md-alert md-alert-note' })
+  assert.equal(serializeVisualBlock(alert), '> [!NOTE]\n> body\n> \n> - a')
+})
+
+test('nested lists keep structure and correct indentation', () => {
+  const nestedUl = el('ul', [el('li', [el('p', [t('child')])])])
+  const ul = el('ul', [el('li', [el('p', [t('parent')]), nestedUl])])
+  assert.equal(serializeVisualBlock(ul), '- parent\n  - child')
+
+  const nestedOl = el('ol', [el('li', [el('p', [t('child')])])])
+  const ol = el('ol', [el('li', [el('p', [t('parent')]), nestedOl])])
+  assert.equal(serializeVisualBlock(ol), '1. parent\n   1. child')
+})
+
+test('task list items keep nested lists', () => {
+  const nested = el('ul', [el('li', [el('p', [t('child')])])])
+  const li = el('li', [
+    el('p', [el('label', [
+      el('input', [], { type: 'checkbox', class: 'task-list-item-checkbox' }),
+      t(' parent'),
+    ])]),
+    nested,
+  ], { class: 'task-list-item enabled' })
+  const ul = el('ul', [li], { class: 'contains-task-list' })
+  assert.equal(serializeVisualBlock(ul), '- [ ] parent\n  - child')
+})
+
+test('tables serialize to GFM and preserve alignment', () => {
+  const table = el('table', [
+    el('thead', [el('tr', [
+      el('th', [t('a')], { style: 'text-align: center' }),
+      el('th', [t('b')], { style: 'text-align: right' }),
+      el('th', [t('c')]),
+    ])]),
+    el('tbody', [el('tr', [el('td', [t('1')]), el('td', [t('2')]), el('td', [t('3')])])]),
+  ])
+  assert.equal(
+    serializeVisualBlock(table),
+    '| a | b | c |\n| :---: | ---: | --- |\n| 1 | 2 | 3 |',
+  )
+})
+
+test('table cells escape pipes inside code spans', () => {
+  const table = el('table', [
+    el('thead', [el('tr', [el('th', [t('a')])])]),
+    el('tbody', [el('tr', [el('td', [el('code', [t('x|y')])])])]),
+  ])
+  assert.equal(serializeVisualBlock(table), '| a |\n| --- |\n| `x\\|y` |')
 })
 
 test('horizontal rules serialize', () => {

@@ -1,16 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { stripEditingAttributes } from '../src/lib/exportSanitize.ts'
 
-test('stripEditingAttributes removes editing-only attributes', () => {
-  const html = '<p contenteditable="true" spellcheck="false" data-visual-surface="">x</p>'
-  assert.equal(stripEditingAttributes(html), '<p>x</p>')
-})
-
-test('stripEditingAttributes keeps data-md-* and data-source-line', () => {
-  const html = '<p data-md-start="1" data-source-line="1" contenteditable="true">x</p>'
-  const out = stripEditingAttributes(html)
-  assert.ok(out.includes('data-md-start="1"'))
-  assert.ok(out.includes('data-source-line="1"'))
-  assert.ok(!out.includes('contenteditable'))
+// 导出清洗的正文路径依赖 DOM（document.createElement('template')），
+// 由浏览器布局验证；这里只钉住不再导出纯字符串正则清洗的约定。
+test('export sanitize module exposes the DOM entry point', async () => {
+  const mod = await import('../src/lib/exportSanitize.ts')
+  assert.equal(typeof mod.sanitizeExportedPreview, 'function')
+  assert.equal(typeof mod.sanitizeExportedPreviewHtml, 'function')
+  assert.equal('stripEditingAttributes' in mod, false)
 })

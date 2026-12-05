@@ -8,6 +8,7 @@ import {
   createEditorStorage, isRecoverableFromDisk, META_KEY,
   type PendingContentLoad, type PersistedEditorState,
 } from '../lib/editorStorage.ts'
+import { normalizeLineEndings } from '../lib/previewSourceMap.ts'
 
 export type SaveStatus = 'saved' | 'unsaved' | 'just-saved'
 
@@ -126,6 +127,7 @@ export const useEditorStore = create<EditorState>()(
 
       openFile: (filePath, content) => {
         const { tabs } = get()
+        const normalized = normalizeLineEndings(content)
         const existing = tabs.find(t => t.filePath === filePath)
         if (existing) {
           set({ activeTabId: existing.id })
@@ -134,7 +136,7 @@ export const useEditorStore = create<EditorState>()(
         }
         const id = 'file-' + Date.now()
         const name = filePath.split('\\').pop()?.split('/').pop() || filePath
-        const newTab: FileTab = { id, name, filePath, content, isSaved: true, saveStatus: 'saved', layout: DEFAULT_EDITOR_LAYOUT }
+        const newTab: FileTab = { id, name, filePath, content: normalized, isSaved: true, saveStatus: 'saved', layout: DEFAULT_EDITOR_LAYOUT }
         set({ tabs: [...tabs, newTab], activeTabId: id })
         get().addRecentFile(filePath)
         return id
@@ -149,6 +151,7 @@ export const useEditorStore = create<EditorState>()(
        */
       openRemoteFile: (cachePath, content, remote, opts) => {
         const { tabs } = get()
+        const normalized = normalizeLineEndings(content)
         // 按规范化后的远程路径去重：路径可能来自用户输入、字符串拼接或服务器 href，
         // 写法不一定一致（`/Notes//a.md` vs `/Notes/a.md`）。不规范化会重复开 tab。
         const target = canonicalRemotePath(remote.path) ?? remote.path
@@ -164,7 +167,7 @@ export const useEditorStore = create<EditorState>()(
             activeTabId: existing.id,
             tabs: tabs.map(t => t.id === existing.id
               ? replace
-                ? { ...t, filePath: cachePath, content, remote, isSaved: true, saveStatus: 'saved' }
+                ? { ...t, filePath: cachePath, content: normalized, remote, isSaved: true, saveStatus: 'saved' }
                 : { ...t, filePath: cachePath, remote }
               : t),
           })
@@ -173,7 +176,7 @@ export const useEditorStore = create<EditorState>()(
         const id = 'remote-' + Date.now()
         const name = remote.path.split('/').pop() || remote.path
         const newTab: FileTab = {
-          id, name, filePath: cachePath, content,
+          id, name, filePath: cachePath, content: normalized,
           isSaved: true, saveStatus: 'saved', layout: DEFAULT_EDITOR_LAYOUT, remote,
         }
         set({ tabs: [...tabs, newTab], activeTabId: id })
@@ -182,7 +185,8 @@ export const useEditorStore = create<EditorState>()(
 
       openNewFile: (content = '') => {
         const id = 'new-' + Date.now()
-        const newTab: FileTab = { id, name: '未命名新文件', filePath: null, content, isSaved: content === '', saveStatus: 'saved', layout: DEFAULT_EDITOR_LAYOUT }
+        const normalized = normalizeLineEndings(content)
+        const newTab: FileTab = { id, name: '未命名新文件', filePath: null, content: normalized, isSaved: normalized === '', saveStatus: 'saved', layout: DEFAULT_EDITOR_LAYOUT }
         set({ tabs: [...get().tabs, newTab], activeTabId: id })
         return id
       },
@@ -246,11 +250,12 @@ export const useEditorStore = create<EditorState>()(
 
       updateContent: (content) => {
         const { tabs, activeTabId, pendingContentLoads } = get()
+        const normalized = normalizeLineEndings(content)
         const tab = tabs.find(t => t.id === activeTabId)
         // 内容未变化时（如外部同步回写）不标记为未保存
-        if (!tab || tab.content === content) return
+        if (!tab || tab.content === normalized) return
         set({
-          tabs: tabs.map(t => t.id === activeTabId ? { ...t, content, isSaved: false, saveStatus: 'unsaved' } : t),
+          tabs: tabs.map(t => t.id === activeTabId ? { ...t, content: normalized, isSaved: false, saveStatus: 'unsaved' } : t),
           // 用户在这个标签页里输入了 ⇒ 内存内容成为权威版本，不再等磁盘恢复。
           // 若仍留在待恢复集合里，partialize 会把正文当"未缓存"丢掉 —— 用户刚敲的字反而不落盘。
           pendingContentLoads: pendingContentLoads.some(p => p.id === activeTabId)
@@ -263,7 +268,7 @@ export const useEditorStore = create<EditorState>()(
         const { tabs, pendingContentLoads } = get()
         if (!tabs.some(t => t.id === tabId)) return
         set({
-          tabs: tabs.map(t => t.id === tabId ? { ...t, content } : t),
+          tabs: tabs.map(t => t.id === tabId ? { ...t, content: normalizeLineEndings(content) } : t),
           pendingContentLoads: pendingContentLoads.filter(p => p.id !== tabId),
         })
       },
@@ -382,7 +387,7 @@ export const useEditorStore = create<EditorState>()(
           }
           return {
             id: t.id, name: t.name, filePath: t.filePath,
-            content: t.content ?? '',
+            content: normalizeLineEndings(t.content ?? ''),
             isSaved: t.isSaved, saveStatus,
             layout: layoutFromPersisted(t as any),
             remote: t.remote ?? undefined,

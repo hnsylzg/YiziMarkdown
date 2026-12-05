@@ -1,22 +1,23 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mergeBlockMarkdown, splitBlockMarkdown } from '../src/lib/visualEditModel.ts'
-
-test('splits a paragraph at a plain-text offset', () => {
-  assert.deepEqual(splitBlockMarkdown('Hello world', 5), ['Hello', ' world'])
-  assert.deepEqual(splitBlockMarkdown('Hello', 0), ['', 'Hello'])
-  assert.deepEqual(splitBlockMarkdown('Hello', 5), ['Hello', ''])
-})
-
-test('splitting a heading keeps the prefix on the first part only', () => {
-  assert.deepEqual(splitBlockMarkdown('# Title', 7), ['# Title', ''])
-  assert.deepEqual(splitBlockMarkdown('## Hello world', 9), ['## Hello', ' world'])
-  assert.deepEqual(splitBlockMarkdown('# Title', 0), ['', '# Title'] as unknown as [string, string])
-})
+import { mergeBlockMarkdown, mergeJoinGap } from '../src/lib/visualEditModel.ts'
 
 test('merges adjacent block markdown without doubling whitespace', () => {
   assert.equal(mergeBlockMarkdown('Hello', ' world'), 'Hello world')
   assert.equal(mergeBlockMarkdown('Hello\n', '\nworld'), 'Hello world')
   assert.equal(mergeBlockMarkdown('', 'world'), 'world')
   assert.equal(mergeBlockMarkdown('hello', ''), 'hello')
+})
+
+test('merging a heading into the previous block drops its line-start prefix', () => {
+  assert.equal(mergeBlockMarkdown('prev', '## Heading'), 'prev Heading')
+  assert.equal(mergeBlockMarkdown('prev', '## Heading', 0), 'prevHeading')
+})
+
+test('mergeJoinGap adds a space only between ASCII word characters', () => {
+  assert.equal(mergeJoinGap('Hello', 'world'), 1)
+  assert.equal(mergeJoinGap('你好', '世界'), 0)
+  assert.equal(mergeJoinGap('hello', '，世界'), 0)
+  assert.equal(mergeJoinGap('hello ', 'world'), 1)
+  assert.equal(mergeJoinGap('', 'world'), 0)
 })
