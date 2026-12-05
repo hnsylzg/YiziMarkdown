@@ -98,8 +98,6 @@ interface ToolbarProps {
   isDark: boolean
   onUndo?: () => void
   onRedo?: () => void
-  /** 预览模式：格式工具栏强制收起且不可展开（退出后按用户/宽度策略还原）。 */
-  previewMode?: boolean
 }
 
 /** 格式工具栏自动收折阈值：窗口内宽低于此值自动收起。
@@ -113,7 +111,7 @@ export default function Toolbar({
   onNew, onNewFromTemplate, onOpen, onSave, onSaveAs, onSaveToCloud, onToggleSidebar, onToggleDark, onUndo, onRedo,
   onInsertMarkdown, onInsertFootnote, onExport, pluginExports = [], onSearch, onSettings, onPresent, onRead, onAIChat,
   onZen,
-  isDark, previewMode = false,
+  isDark,
 }: ToolbarProps) {
   const { t } = useI18n()
   const [showExportMenu, setShowExportMenu] = useState(false)
@@ -152,9 +150,8 @@ export default function Toolbar({
   // - widthCollapsed：宽度自动策略，只随窗口 resize 变化（防 icon 挤压）
   // - formatManuallyCollapsed：用户主动收折，持久化于 settingsStore，无视宽窄保持收起，
   //   直到用户主动展开时清除 —— 此后回到宽度自动策略
-  // - previewMode：预览模式临时锁定收折，退出后自动回落到上面两个来源
   const [widthCollapsed, setWidthCollapsed] = useState(window.innerWidth < AUTO_COLLAPSE_THRESHOLD)
-  const isFormatCollapsed = formatManuallyCollapsed || widthCollapsed || previewMode
+  const isFormatCollapsed = formatManuallyCollapsed || widthCollapsed
 
   // 窗口物理宽度是否低于阈值（只随 resize 变化，手动展开不改动它）：
   // 驱动品牌名 YiziMarkdown ⇄ YiziMD —— 仅在「格式条展开 && 物理窄窗」（即压缩带）时缩名让位
@@ -482,10 +479,8 @@ export default function Toolbar({
               <ChevronsRight size={16} className="chev-close" />
             </span>
           }
-          tooltip={previewMode ? t('toolbar.formatLockedPreview') : isFormatCollapsed ? t('toolbar.expandFormat') : t('toolbar.collapseFormat')}
-          disabled={previewMode}
+          tooltip={isFormatCollapsed ? t('toolbar.expandFormat') : t('toolbar.collapseFormat')}
           onClick={() => {
-            if (previewMode) return
             if (isFormatCollapsed) {
               // 主动展开：清手动标记并当下展开（widthCollapsed 一并清，否则窄窗下会被宽度策略立刻压回）；此后宽度策略随 resize 重新接管
               setField('formatManuallyCollapsed', false)

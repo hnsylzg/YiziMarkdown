@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
-import { X, Home, Code, Columns2, Eye, Check, Sparkles, Presentation, ChevronsRight, FilePlus2 } from 'lucide-react'
+import { X, Home, Code, Check, Sparkles, Presentation, ChevronsRight, FilePlus2 } from 'lucide-react'
 import { useEditorStore, SaveStatus } from '../stores/editorStore'
+import { DEFAULT_EDITOR_LAYOUT, toggleSourcePane, toggleVisualPane } from '../lib/editorLayout'
 import { useI18n } from '../i18n'
 import { remoteTooltipPath } from '../lib/remotePath'
 import { openContextMenu } from './ContextMenu'
@@ -30,6 +31,7 @@ export default function TabBar({ onNew, onPresent }: TabBarProps) {
   const { t } = useI18n()
   const { tabs, activeTabId, switchTab, closeTab, currentTab, markAsSaved, clearJustSaved, moveTab } = useEditorStore()
   const current = currentTab()
+  const layout = current?.layout || DEFAULT_EDITOR_LAYOUT
   const [pendingCloseId, setPendingCloseId] = useState<string | null>(null)
   const [overflowing, setOverflowing] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -359,32 +361,18 @@ export default function TabBar({ onNew, onPresent }: TabBarProps) {
       {activeTabId && (
         <div className="flex items-center shrink-0 tab-view-modes">
           <button
-            onClick={() => useEditorStore.getState().updateViewMode('edit')}
-            className={`tab-view-btn ${current?.viewMode === 'edit' ? 'tab-view-active' : ''}`}
+            onClick={() => useEditorStore.getState().updateLayout(toggleSourcePane(layout))}
+            className={`tab-view-btn ${layout === 'source' || layout === 'split' ? 'tab-view-active' : ''}`}
             title={t('tabbar.sourceTitle')}
           >
             <Code size={14} /><span>{t('tabbar.sourceMode')}</span>
           </button>
           <button
-            onClick={() => useEditorStore.getState().updateViewMode('split')}
-            className={`tab-view-btn ${current?.viewMode === 'split' ? 'tab-view-active' : ''}`}
-            title={t('tabbar.splitTitle')}
-          >
-            <Columns2 size={14} /><span>{t('tabbar.splitMode')}</span>
-          </button>
-          <button
-            onClick={() => useEditorStore.getState().updateViewMode('live')}
-            className={`tab-view-btn ${current?.viewMode === 'live' ? 'tab-view-active' : ''}`}
+            onClick={() => useEditorStore.getState().updateLayout(toggleVisualPane(layout))}
+            className={`tab-view-btn ${layout === 'visual' || layout === 'split' ? 'tab-view-active' : ''}`}
             title={t('tabbar.liveTitle')}
           >
             <Sparkles size={14} /><span>{t('tabbar.liveMode')}</span>
-          </button>
-          <button
-            onClick={() => useEditorStore.getState().updateViewMode('preview')}
-            className={`tab-view-btn ${current?.viewMode === 'preview' ? 'tab-view-active' : ''}`}
-            title={t('tabbar.previewTitle')}
-          >
-            <Eye size={14} /><span>{t('tabbar.previewMode')}</span>
           </button>
           <button
             onClick={onPresent}

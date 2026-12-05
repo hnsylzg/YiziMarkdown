@@ -18,10 +18,11 @@ import ZenIcon from './components/ZenIcon'
 import { PanelLeftClose, PanelLeft, Loader2 } from 'lucide-react'
 import { invokeTauri, invokeTauriOrThrow } from './lib/tauri'
 import {
-  zenAllowedForViewMode, zenEdgeRegionAt, pointInRect, shouldExitZenOnEscape,
+  zenAllowedForLayout, zenEdgeRegionAt, pointInRect, shouldExitZenOnEscape,
   easeInOutCubic, ZEN_TIMING, zenEnterTotalMs, zenExitTotalMs,
   type ZenRegion, type ZenRect,
 } from './lib/zenMode'
+import { DEFAULT_EDITOR_LAYOUT } from './lib/editorLayout'
 import { openRemote, save as saveToCloud, notifyRemoteDirChanged, hasCredentials, statRemote, readConditional, lookupCache } from './lib/webdav'
 import { runCloudCacheSync } from './lib/webdavSync'
 import { compareContent, byteLength, formatByteCount, type RemoteVersionPrompt } from './lib/remoteVersion'
@@ -564,13 +565,13 @@ function App() {
         // 只给表格骨架，不预填「列1/列2/列3」等占位内容
         case 'table': editorRef.current?.insertMarkdown('|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n'); break
         case 'horizontalRule': editorRef.current?.insertHorizontalRule(); break
-        // 视图循环切换：源代码 → 并排 → 实时 → 预览 → 源代码
+        // 布局循环切换：仅源码 → 仅可视化 → 并列 → 仅源码
         case 'viewCycle': {
-          const order = ['edit', 'split', 'live', 'preview'] as const
+          const order = ['source', 'visual', 'split'] as const
           const tab = useEditorStore.getState().currentTab()
-          const cur = tab?.viewMode || 'edit'
+          const cur = tab?.layout || DEFAULT_EDITOR_LAYOUT
           const idx = order.indexOf(cur)
-          useEditorStore.getState().updateViewMode(order[(idx + 1) % order.length])
+          useEditorStore.getState().updateLayout(order[(idx + 1) % order.length])
           break
         }
         // 导出
@@ -643,7 +644,7 @@ function App() {
         if (result && result.content) {
           const tabId = openFile(cliFile, result.content)
           // 切换为预览模式
-          useEditorStore.getState().setViewMode(tabId, 'preview')
+          useEditorStore.getState().setLayout(tabId, 'visual')
           const lastSep = Math.max(cliFile.lastIndexOf('\\'), cliFile.lastIndexOf('/'))
           if (lastSep > 0) setCurrentFolder(cliFile.substring(0, lastSep))
         }
@@ -671,7 +672,7 @@ function App() {
         if (w) {
           const tabId = openNewFile(w)
           updateTabName(tabId, 'welcome.md')
-          useEditorStore.getState().setViewMode(tabId, 'preview')
+          useEditorStore.getState().setLayout(tabId, 'visual')
         }
         return
       }
@@ -717,7 +718,7 @@ function App() {
         const result = await invokeTauri<{ content: string; path: string }>('read_file', { path: filePath })
         if (result && result.content) {
           const tabId = openFile(filePath, result.content)
-          useEditorStore.getState().setViewMode(tabId, 'preview')
+          useEditorStore.getState().setLayout(tabId, 'visual')
         }
       } catch (err) {
         console.error('Failed to open file from second instance:', err)
@@ -926,7 +927,7 @@ function App() {
         showToast(t('zen.unavailable'))
         return
       }
-      if (!zenAllowedForViewMode(tab.viewMode || 'edit')) {
+      if (!zenAllowedForLayout(tab.layout || DEFAULT_EDITOR_LAYOUT)) {
         showToast(t('zen.editorOnly'))
         return
       }
@@ -2208,16 +2209,16 @@ function App() {
   const content = tab?.content || ''
   const filePath = tab?.filePath || null
   const isSaved = tab?.isSaved ?? true
-  const viewMode = tab?.viewMode || 'edit'
+  const layout = tab?.layout || DEFAULT_EDITOR_LAYOUT
 
   // 状态 ref 同步（toggle 里用 ref 判定，避免同一次事件里连按两次读到旧值）
   zenModeRef.current = zenMode
 
-  // 禅境只在源码 / 实时成立：切到分栏、预览，或进入阅读 / 演示 → 自动退出（不做动画，让位给新模态）
+  // 禅境只在单栏成立：切到并列，或进入阅读 / 演示 → 自动退出（不做动画，让位给新模态）
   useEffect(() => {
     if (!zenMode) return
-    if (!zenAllowedForViewMode(viewMode)) setZenMode(false)
-  }, [zenMode, viewMode])
+    if (!zenAllowedForLayout(layout)) setZenMode(false)
+  }, [zenMode, layout])
 
   useEffect(() => {
     if (zenMode && (isReader || isSlideshow)) setZenMode(false)
@@ -2370,7 +2371,6 @@ function App() {
         onRead={startReader}
         onAIChat={() => updateSettings({ aiPanelOpen: !aiPanelOpen })}
         isDark={isDark}
-        previewMode={viewMode === 'preview'}
         onUndo={() => editorRef.current?.undo()}
         onRedo={() => editorRef.current?.redo()}
         onZen={() => toggleZenMode()}
@@ -2436,7 +2436,7 @@ function App() {
               onChange={updateContent}
               isSearchOpen={isSearchOpen}
               onSearchToggle={handleSearchToggle}
-              viewMode={viewMode}
+              layout={layout}
               onCursorChange={(pos) => setCursorPosition({ line: pos.line, column: pos.column })}
               onToast={showToast}
               themeRevision={themeCssRevision}
@@ -2463,8 +2463,6 @@ function App() {
         cursorColumn={cursorPosition.column}
         filePath={filePath}
         isSaved={isSaved}
-        isPreviewMode={viewMode === 'preview'}
-        onTogglePreview={(preview: boolean) => useEditorStore.getState().updateViewMode(preview ? 'preview' : 'edit')}
         onToggleSidebar={() => setSidebarVisible(!sidebarVisible)}
         onOpenAbout={() => { setSettingsDefaultTab('about'); setIsSettingsOpen(true) }}
         storageWarning={storageWarning}

@@ -9,7 +9,8 @@ import { autocompletion, completionKeymap } from '@codemirror/autocomplete'
 import { Search, X, Replace as ReplaceIcon, ChevronUp, ChevronDown } from 'lucide-react'
 import { languages } from '@codemirror/language-data'
 import { useSettingsStore } from '../stores/settingsStore'
-import { useEditorStore, type ViewMode } from '../stores/editorStore'
+import { useEditorStore } from '../stores/editorStore'
+import { type EditorLayout } from '../lib/editorLayout'
 import { findOutlineByLine, computeOutlineItems } from '../lib/headingId'
 import { numberOrderedLines } from '../lib/listFormat'
 import { findMarkerNbspOffsets } from '../lib/markdownMarkerNbsp'
@@ -176,7 +177,7 @@ interface EditorProps {
   onChange: (content: string) => void
   onSearchToggle?: () => void
   isSearchOpen?: boolean
-  viewMode?: ViewMode
+  layout?: EditorLayout
   onCursorChange?: (pos: { line: number; column: number }) => void
   onToast?: (message: string) => void
   /** App 主题 CSS 异步注入完成的版本号；用于重渲染 Mermaid 等取主题色的内容 */
@@ -782,7 +783,7 @@ function taskListEnter(view: EditorView): boolean {
   return true
 }
 
-const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearchToggle, isSearchOpen: externalSearchOpen, viewMode: externalViewMode, onCursorChange, onToast, themeRevision = 0 }, ref) => {
+const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearchToggle, isSearchOpen: externalSearchOpen, layout: externalLayout, onCursorChange, onToast, themeRevision = 0 }, ref) => {
   const { t } = useI18n()
 
   const editorRef = useRef<HTMLDivElement>(null)
@@ -796,7 +797,10 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
   const [searchMatches, setSearchMatches] = useState<number>(0)
   const [searchIndex, setSearchIndex] = useState<number>(-1)
   const { fontFamily, fontSize, lineHeight, currentTheme, isDark, showLineNumbers, wordWrap, spellCheck, liveAnimationMode, cursorStyle, mouseSpotlight, enabledPlugins, pluginConfigs } = useSettingsStore()
-  const viewMode = externalViewMode ?? 'preview'
+  // TODO(Plan 1 Task 7): 临时把新布局映射回旧渲染分支，Task 7 改成真正的双栏。
+  // 显式断言保留 'preview'，让旧分支继续通过类型检查（实际不会取到）。
+  const viewMode = (externalLayout === 'source' ? 'edit' : externalLayout === 'split' ? 'split' : 'live') as
+    'edit' | 'live' | 'split' | 'preview'
   const [slashMenuVisible, setSlashMenuVisible] = useState(false)
   const [slashMenuCoords, setSlashMenuCoords] = useState({ left: 0, bottom: 0 })
   const [slashMenuQuery, setSlashMenuQuery] = useState('')

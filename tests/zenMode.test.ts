@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  zenAllowedForViewMode,
+  zenAllowedForLayout,
   zenEdgeRegionAt,
   pointInRect,
   shouldExitZenOnEscape,
@@ -10,14 +10,13 @@ import {
   zenExitTotalMs,
 } from '../src/lib/zenMode.ts'
 
-test('禅模式只服务编辑态：源码与实时可用，分栏/预览不可用', () => {
-  assert.equal(zenAllowedForViewMode('edit'), true)
-  assert.equal(zenAllowedForViewMode('live'), true)
-  assert.equal(zenAllowedForViewMode('split'), false)
-  assert.equal(zenAllowedForViewMode('preview'), false)
-  // 视图缺失（新标签页默认 edit）按可用处理由调用方决定，这里只保证非法值不放行
-  assert.equal(zenAllowedForViewMode(undefined), false)
-  assert.equal(zenAllowedForViewMode('unknown'), false)
+test('禅模式只服务单栏：源码/可视化可用，并列与旧值不可用', () => {
+  assert.equal(zenAllowedForLayout('source'), true)
+  assert.equal(zenAllowedForLayout('visual'), true)
+  assert.equal(zenAllowedForLayout('split'), false)
+  assert.equal(zenAllowedForLayout('preview'), false)
+  assert.equal(zenAllowedForLayout(undefined), false)
+  assert.equal(zenAllowedForLayout('unknown'), false)
 })
 
 test('边缘命中：四边都在热区内才唤醒，且角落按上下优先', () => {

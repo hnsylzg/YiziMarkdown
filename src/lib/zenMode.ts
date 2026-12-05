@@ -12,13 +12,8 @@
  * 真正的淡入淡出在 App.tsx 的状态机与 globals.css。
  */
 
-/** 当前标签页的视图模式（与 stores/editorStore 的 ViewMode 同集合） */
-export type ZenViewMode = 'edit' | 'split' | 'live' | 'preview'
-
-/** 禅模式只服务编辑态：源码（edit）与实时（live） */
-export function zenAllowedForViewMode(viewMode: string | null | undefined): boolean {
-  return viewMode === 'edit' || viewMode === 'live'
-}
+/** 禅模式只服务单栏（源码或可视化）；判定在 editorLayout.ts 里与布局类型同源 */
+export { zenAllowedForLayout } from './editorLayout.ts'
 
 /** 可被边缘唤回的四个区域 */
 export type ZenRegion = 'top' | 'left' | 'right' | 'bottom'

@@ -1,7 +1,7 @@
 import { invokeTauri } from '../lib/tauri'
 import { useState, useEffect } from 'react'
 import type { CSSProperties } from 'react'
-import { FileText, Clock, Check, FolderOpen, Save, PanelLeftClose, Eye, Code, TriangleAlert, Download } from 'lucide-react'
+import { FileText, Clock, Check, FolderOpen, Save, PanelLeftClose, TriangleAlert, Download } from 'lucide-react'
 import { useI18n } from '../i18n'
 import { useSettingsStore, resolveBrandName } from '../stores/settingsStore'
 
@@ -31,8 +31,6 @@ interface StatusBarProps {
   cursorColumn: number
   filePath: string | null
   isSaved: boolean
-  isPreviewMode?: boolean
-  onTogglePreview?: (preview: boolean) => void
   onToggleSidebar?: () => void
   onOpenAbout?: () => void
   /** 本地缓存降级 / 写入失败的说明；非空时状态栏常驻一个警示标记，悬停即全文 */
@@ -46,7 +44,7 @@ interface StatusBarProps {
 export default function StatusBar({
   wordCount, readingTime, cursorLine, cursorColumn,
   filePath, isSaved,
-  isPreviewMode, onTogglePreview, onToggleSidebar, onOpenAbout, storageWarning, updateVersion,
+  onToggleSidebar, onOpenAbout, storageWarning, updateVersion,
   onStorageWarningClick,
 }: StatusBarProps) {
   const { t } = useI18n()
@@ -67,14 +65,6 @@ export default function StatusBar({
         title={t('statusbar.toggleSidebar')}
       >
         <PanelLeftClose size={12} />
-      </button>
-
-      <button
-        onClick={() => onTogglePreview?.(!isPreviewMode)}
-        className="statusbar-item"
-        title={isPreviewMode ? t('statusbar.toSource') : t('statusbar.toPreview')}
-      >
-        {isPreviewMode ? <Code size={12} /> : <Eye size={12} />}
       </button>
 
       {filePath && (
