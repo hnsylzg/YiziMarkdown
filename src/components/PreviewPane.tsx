@@ -10,6 +10,7 @@ import { resolveLocalImageSrc } from '../lib/localImages'
 import { toggleTaskAtLine, isTaskLine } from '../lib/taskList'
 import { LINE_NUMBERS_ICON, withCodeLineNumbers } from '../lib/codeBlockLines'
 import { createVisualEditor, type VisualCommit, type VisualEditorHandle } from '../lib/visualEditorController'
+import { createVisualUndo, type VisualSnapshot } from '../lib/visualUndo'
 
 interface PreviewPaneProps {
   content: string
@@ -17,6 +18,8 @@ interface PreviewPaneProps {
   onContentChange?: (content: string) => void
   /** 可视化栏的块编辑提交：Editor 负责写回权威的源码视图 */
   onVisualCommit?: (change: VisualCommit) => void
+  /** 可视化撤销/重做恢复整篇内容（Editor 写入源码视图） */
+  onVisualRestore?: (content: string, blockStart: number) => void
   enabledPlugins?: string[]
   pluginConfigs?: Record<string, Record<string, unknown>>
   onToast?: (message: string) => void
@@ -60,7 +63,7 @@ function setFenceLanguage(
   return lines.join('\n')
 }
 
-function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, enabledPlugins = [], pluginConfigs = {}, onToast, themeRevision = 0 }: PreviewPaneProps) {
+function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, onVisualRestore, enabledPlugins = [], pluginConfigs = {}, onToast, themeRevision = 0 }: PreviewPaneProps) {
   const { t } = useI18n()
   const isDark = useSettingsStore((s) => s.isDark)
   const spellCheck = useSettingsStore((s) => s.spellCheck)
@@ -85,12 +88,34 @@ function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, e
   contentRef.current = content
   const commitRef = useRef(onVisualCommit)
   commitRef.current = onVisualCommit
-  // 可视化栏自己刚提交的内容：不回灌到 debouncedContent，避免重建正在编辑的 DOM
+  // 可视化栏自己刚提交的内容：不回灌到 debouncedContent，避免重建正在编辑的 DOM。
+  // forceVisualRenderRef 用于结构变化/撤销：同样来自可视化栏，但必须重建 DOM。
   const lastVisualContentRef = useRef<string | null>(null)
+  const forceVisualRenderRef = useRef(false)
   const controllerRef = useRef<VisualEditorHandle | null>(null)
+  const undoRef = useRef(createVisualUndo())
+  const activeBlockRef = useRef<{ start: number; end: number } | null>(null)
+  const pendingCaretRef = useRef<number | null>(null)
+  const restoreRef = useRef(onVisualRestore)
+  restoreRef.current = onVisualRestore
+  const undoActionRef = useRef<() => void>(() => {})
+  const redoActionRef = useRef<() => void>(() => {})
+  // 强制重建可视化 DOM（撤销/重做/结构变化）。key 变化会重挂载 contentEditable 节点，
+  // 因为恢复后的 HTML 可能与 debouncedContent 相同，React 会跳过属性更新。
+  const [renderEpoch, setRenderEpoch] = useState(0)
+
   useEffect(() => {
-    if (content === lastVisualContentRef.current) {
-      lastVisualContentRef.current = null
+    const visual = content === lastVisualContentRef.current
+    lastVisualContentRef.current = null
+    const force = forceVisualRenderRef.current
+    forceVisualRenderRef.current = false
+    if (visual && !force) return
+    // 外部（源码栏）修改：可视化撤销栈失效，避免撤销时覆盖外部内容
+    if (!visual) undoRef.current.clear()
+    if (visual && force) {
+      // 可视化栏自己的结构变化/撤销：立即重渲染，并重挂载 DOM
+      setDebouncedContent(content)
+      setRenderEpoch((epoch) => epoch + 1)
       return
     }
     if (debounceTimer.current) clearTimeout(debounceTimer.current)
@@ -117,6 +142,30 @@ function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, e
   }, [debouncedContent, pluginExtenders, pluginsReady])
   const containerRef = useRef<HTMLDivElement>(null)
 
+  const currentSnapshot = (): VisualSnapshot => ({
+    content: contentRef.current,
+    blockStart: activeBlockRef.current?.start ?? 1,
+    blockEnd: activeBlockRef.current?.end ?? 2,
+    caretTextOffset: 0,
+  })
+
+  const applyRestore = (snapshot: VisualSnapshot): void => {
+    contentRef.current = snapshot.content
+    lastVisualContentRef.current = snapshot.content
+    forceVisualRenderRef.current = true
+    pendingCaretRef.current = snapshot.blockStart
+    restoreRef.current?.(snapshot.content, snapshot.blockStart)
+  }
+
+  undoActionRef.current = () => {
+    const prev = undoRef.current.undo(currentSnapshot())
+    if (prev) applyRestore(prev)
+  }
+  redoActionRef.current = () => {
+    const next = undoRef.current.redo(currentSnapshot())
+    if (next) applyRestore(next)
+  }
+
   // contentEditable 控制器：挂在稳定外层容器上，预览 HTML 重建后仍然有效。
   useEffect(() => {
     const root = containerRef.current
@@ -125,11 +174,21 @@ function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, e
       root,
       getContent: () => contentRef.current,
       commit: (change) => {
+        undoRef.current.push({
+          content: contentRef.current,
+          blockStart: change.blockStart,
+          blockEnd: change.blockEnd,
+          caretTextOffset: 0,
+        })
         const next = contentRef.current.slice(0, change.from) + change.insert + contentRef.current.slice(change.to)
         contentRef.current = next
-        if (!change.structural) lastVisualContentRef.current = next
+        lastVisualContentRef.current = next
+        if (change.structural) forceVisualRenderRef.current = true
+        activeBlockRef.current = { start: change.blockStart, end: change.blockEnd }
         commitRef.current?.(change)
       },
+      onUndo: () => undoActionRef.current(),
+      onRedo: () => redoActionRef.current(),
     })
     controller.attach()
     controllerRef.current = controller
@@ -147,7 +206,7 @@ function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, e
     if (enabledPlugins.length > 0) {
       pluginPostRender(container, enabledPlugins, pluginConfigs || {}).catch(() => {})
     }
-  }, [renderedHtml, currentTheme, isDark, themeRevision, enabledPlugins, pluginConfigs, pluginsReady])
+  }, [renderedHtml, renderEpoch, currentTheme, isDark, themeRevision, enabledPlugins, pluginConfigs, pluginsReady])
 
   // 监听任务列表 checkbox 点击，同步回源码
   useEffect(() => {
@@ -467,11 +526,30 @@ function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, e
         'pre, table, .mermaid, .markdown-toc, .footnotes, .katex, .katex-display, img, svg, input, .footnote-ref, .code-block-actions, .code-block-lang, .code-line-number',
       )
       .forEach((el) => el.setAttribute('contenteditable', 'false'))
-  }, [renderedHtml, currentTheme, isDark, themeRevision, enabledPlugins, pluginConfigs, pluginsReady])
+  }, [renderedHtml, renderEpoch, currentTheme, isDark, themeRevision, enabledPlugins, pluginConfigs, pluginsReady])
+
+  // 撤销/重做重建 DOM 后，把光标放回快照里的块首
+  useEffect(() => {
+    const blockStart = pendingCaretRef.current
+    if (blockStart == null) return
+    pendingCaretRef.current = null
+    const surface = surfaceRef.current
+    if (!surface) return
+    const block = surface.querySelector<HTMLElement>(`[data-md-start="${blockStart}"]`)
+    if (!block) return
+    surface.focus()
+    const range = document.createRange()
+    range.selectNodeContents(block)
+    range.collapse(true)
+    const sel = window.getSelection()
+    sel?.removeAllRanges()
+    sel?.addRange(range)
+  }, [renderedHtml, renderEpoch])
 
   return (
     <div className="min-h-full bg-[var(--editor-bg)]" ref={containerRef}>
       <div
+        key={renderEpoch}
         ref={surfaceRef}
         className={`editor-content prose prose-lg max-w-none theme-${currentTheme}`}
         contentEditable={!!onVisualCommit}

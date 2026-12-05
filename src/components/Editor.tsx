@@ -648,6 +648,16 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
     })
   }, [])
 
+  // 可视化撤销/重做：整篇恢复（不进入 CM 历史；可视化栏自己的栈负责顺序）。
+  const handleVisualRestore = useCallback((nextContent: string) => {
+    const view = viewRef.current
+    if (!view) return
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: nextContent },
+      annotations: Transaction.addToHistory.of(false),
+    })
+  }, [])
+
   // 布局切换后 CodeMirror 的宽度从 0 恢复到可见：下一帧重测一次，避免点击坐标/滚动沿用隐藏时的尺寸。
   useEffect(() => {
     const view = viewRef.current
@@ -1541,7 +1551,7 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
             pointerEvents: layout === 'source' ? 'none' : 'auto',
           }}
         >
-          <PreviewPane content={content} currentTheme={currentTheme} onContentChange={onChange} onVisualCommit={handleVisualCommit} enabledPlugins={enabledPlugins} pluginConfigs={pluginConfigs} onToast={onToast} themeRevision={themeRevision} />
+          <PreviewPane content={content} currentTheme={currentTheme} onContentChange={onChange} onVisualCommit={handleVisualCommit} onVisualRestore={handleVisualRestore} enabledPlugins={enabledPlugins} pluginConfigs={pluginConfigs} onToast={onToast} themeRevision={themeRevision} />
         </div>
 
         {/* 正文列宽度拖拽手柄：默认隐藏，鼠标移到正文列边缘才渐显（见组件内注释）。
