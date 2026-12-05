@@ -2,7 +2,21 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { ensureKatex, isKatexReady } from '../src/renderers/katex.ts'
-import { getMarkdownIt } from '../src/lib/markdownRenderer.ts'
+import { getMarkdownIt, renderMarkdown } from '../src/lib/markdownRenderer.ts'
+
+test('top-level blocks carry data-md-start/end ranges', () => {
+  const html = renderMarkdown('# Title\n\nFirst paragraph\n\n- a\n- b\n\n```js\ncode\n```\n')
+  assert.match(html, /<h1[^>]*data-md-start="1"[^>]*data-md-end="2"/)
+  assert.match(html, /<p[^>]*data-md-start="3"[^>]*data-md-end="4"/)
+  assert.match(html, /<ul[^>]*data-md-start="5"[^>]*data-md-end="7"/)
+  assert.match(html, /<pre[^>]*data-md-start="8"[^>]*data-md-end="11"/)
+})
+
+test('source ranges include front matter lines', () => {
+  const html = renderMarkdown('---\ntitle: x\n---\n\n# T\n')
+  assert.match(html, /<h1[^>]*data-md-start="5"[^>]*data-md-end="6"/)
+  assert.match(html, /<h1[^>]*data-source-line="5"/)
+})
 
 // 回归：KaTeX 是异步加载的，首次渲染可能早于插件就绪。旧实现只按插件扩展缓存
 // markdown-it 实例，导致随后即使 KaTeX 已加载，`$...$` 仍会一直渲染成源码。

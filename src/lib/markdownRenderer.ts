@@ -19,11 +19,25 @@ const BLOCK_OPEN_TYPES = new Set([
 
 function injectSourceLineMap(md: MarkdownIt): void {
   md.core.ruler.push('source_line_map', (state) => {
+    // 预览渲染的是去 front matter 后的正文；env.lineOffset 是 front matter 占用的行数。
+    // 没有它，所有行号都会偏小，块编辑会把改动写到错误行（甚至写进 front matter）。
+    const offset = Number((state.env as any)?.lineOffset ?? 0)
+    const srcLines = state.src.split('\n')
     for (const tok of state.tokens) {
       if (!BLOCK_OPEN_TYPES.has(tok.type)) continue
       if (!tok.map || tok.map.length < 1) continue
-      const line = tok.map[0] + 1
+      const line = tok.map[0] + 1 + offset
       tok.attrJoin('data-source-line', String(line))
+      if (tok.level === 0 && tok.map.length >= 2) {
+        // 列表等块令牌的 map 会把后面的空行也算进去；块编辑只应替换块本身，
+        // 不能吞掉块与下一块之间的空行分隔。这里把尾部空行从范围里裁掉。
+        let end0 = tok.map[1]
+        while (end0 > tok.map[0] + 1 && !(srcLines[end0 - 1] ?? '').trim()) end0--
+        const end = end0 + 1 + offset
+        tok.attrJoin('data-md-start', String(line))
+        tok.attrJoin('data-md-end', String(end))
+        tok.attrJoin('data-md-block-id', `${tok.type}:${line}-${end}`)
+      }
     }
   })
 }
@@ -39,9 +53,15 @@ function injectFenceSourceLine(md: MarkdownIt): void {
     }
   md.renderer.rules.fence = function (tokens, idx, options, env, self) {
     const html = defaultFence(tokens, idx, options, env, self)
-    const line = tokens[idx].attrGet('data-source-line')
-    if (!line) return html
-    return html.replace(/^<pre\b/, `<pre data-source-line="${line}"`)
+    const tok = tokens[idx]
+    const attrs = ['data-source-line', 'data-md-start', 'data-md-end', 'data-md-block-id']
+      .map((name) => {
+        const value = tok.attrGet(name)
+        return value ? ` ${name}="${value}"` : ''
+      })
+      .join('')
+    if (!attrs) return html
+    return html.replace(/^<pre\b/, `<pre${attrs}`)
   }
 }
 
@@ -274,7 +294,16 @@ export function renderMarkdown(
   // 元信息块不参与预览渲染。解析统一在 lib/frontMatter.ts
   // （此前这里有一份与 slides.ts 规则不一致的内联正则）。
   // 兜底：把「##/ - / > 后面的 NBSP」规范化（不改正文中间的空格）
-  return getMarkdownIt(pluginExtenders).render(splitFrontMatter(normalizeMarkdownMarkers(content)).body)
+  const normalized = normalizeMarkdownMarkers(content)
+  const split = splitFrontMatter(normalized)
+  // markdown-it 的 tok.map 是正文相对行号。数据属性必须换算回文档绝对行号，
+  // 否则 front matter 之后的所有块（滚动同步、任务勾选、块编辑）都会偏移。
+  const fmTo = split.range?.to ?? 0
+  const prefix = normalized.slice(0, fmTo)
+  const lineOffset = fmTo > 0
+    ? prefix.split('\n').length - (prefix.endsWith('\n') ? 1 : 0)
+    : 0
+  return getMarkdownIt(pluginExtenders).render(split.body, { lineOffset })
 }
 
 export default getMarkdownIt
