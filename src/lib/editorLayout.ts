@@ -1,0 +1,55 @@
+/**
+ * editorLayout.ts — 编辑器双栏布局的纯逻辑（无 DOM 依赖，可单测）。
+ *
+ * 编辑器只有两条编辑栏：
+ *   · source — 源码栏（原始 Markdown + 行号）
+ *   · visual — 可视化栏（预览渲染，可原位编辑）
+ *
+ * 三种布局：
+ *   source（仅源码）、visual（仅可视化）、split（并列，等宽）。
+ * 任意切换都不能让两栏同时消失。
+ */
+
+export type EditorLayout = 'source' | 'visual' | 'split'
+
+export const DEFAULT_EDITOR_LAYOUT: EditorLayout = 'visual'
+
+/**
+ * 旧版本的四种 viewMode 落到新布局。
+ * `live` 与 `preview` 都升级为可视化栏（同一份预览渲染）；
+ * 无法识别的值退回默认的可视化栏。
+ */
+export function migrateViewMode(value: unknown): EditorLayout {
+  switch (value) {
+    case 'source':
+    case 'edit':
+      return 'source'
+    case 'visual':
+    case 'live':
+    case 'preview':
+      return 'visual'
+    case 'split':
+      return 'split'
+    default:
+      return DEFAULT_EDITOR_LAYOUT
+  }
+}
+
+/** 标签栏「源码」开关：只控制源码栏的显隐。 */
+export function toggleSourcePane(layout: EditorLayout): EditorLayout {
+  if (layout === 'split') return 'visual'
+  if (layout === 'visual') return 'split'
+  return 'source'
+}
+
+/** 标签栏「可视化」开关：只控制可视化栏的显隐。 */
+export function toggleVisualPane(layout: EditorLayout): EditorLayout {
+  if (layout === 'split') return 'source'
+  if (layout === 'source') return 'split'
+  return 'visual'
+}
+
+/** 禅模式只服务单栏；并列时不可进入。 */
+export function zenAllowedForLayout(layout: string | null | undefined): boolean {
+  return layout === 'source' || layout === 'visual'
+}
