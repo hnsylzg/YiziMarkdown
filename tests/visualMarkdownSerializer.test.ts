@@ -90,6 +90,11 @@ test('blockquotes and alerts serialize', () => {
     el('p', [t('body')]),
   ], { class: 'md-alert md-alert-note' })
   assert.equal(serializeVisualBlock(alert), '> [!NOTE]\n> body')
+
+  const multi = el('blockquote', [
+    t('\n'), el('p', [t('a')]), t('\n'), el('p', [t('b')]), t('\n'),
+  ])
+  assert.equal(serializeVisualBlock(multi), '> a\n> \n> b')
 })
 
 test('code fences keep language and text', () => {

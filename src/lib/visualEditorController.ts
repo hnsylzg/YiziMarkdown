@@ -88,10 +88,52 @@ export function createVisualEditor(opts: VisualEditorOptions): VisualEditorHandl
    * 单行段落/标题的 Enter/Backspace/Delete。列表、引用、表格、代码块不在这里处理：
    * 它们的顶层块不是 P/H*，交给后续任务或浏览器默认行为。
    */
+  /** 引用块里回车：在光标处把段落拆成两个 <p>，由序列化器写成两个引用段。 */
+  const handleQuoteEnter = (quote: HTMLElement, e: InputEvent): boolean => {
+    const sel = window.getSelection()
+    if (!sel || !sel.anchorNode) return false
+    const anchorEl = sel.anchorNode.nodeType === 1
+      ? sel.anchorNode as Element
+      : sel.anchorNode.parentElement
+    const p = anchorEl?.closest('p')
+    if (!p || !quote.contains(p)) {
+      // 光标落在引用块与 p 之间的空白节点：不接管，也绝不能放给浏览器默认行为
+      // （它会把引用块拆成大量空行）。
+      e.preventDefault()
+      return true
+    }
+    e.preventDefault()
+    const range = document.createRange()
+    range.setStart(sel.anchorNode, sel.anchorOffset)
+    range.setEnd(p, p.childNodes.length)
+    const fragment = range.extractContents()
+    const nextP = document.createElement('p')
+    nextP.appendChild(fragment)
+    if (!(nextP.textContent || '').trim()) nextP.appendChild(document.createElement('br'))
+    p.after(nextP)
+
+    const blockRange = readBlockRange(quote)
+    const tree = fromDom(quote)
+    if (!blockRange || !tree || tree.type !== 'element') return false
+    const md = serializeVisualBlock(tree)
+    // 新建的段落在引用块的最后一行（常见追加场景）
+    const caretBlock = blockRange.start + md.split('\n').length - 1
+    commitBlock(quote, caretBlock)
+    return true
+  }
+
   const handleStructuralInput = (e: InputEvent): boolean => {
     const sel = window.getSelection()
     if (!sel || sel.rangeCount === 0 || !sel.isCollapsed || !sel.anchorNode) return false
     const block = blockFromNode(sel.anchorNode)
+    if (
+      e.inputType === 'insertParagraph' &&
+      block &&
+      block.tagName === 'BLOCKQUOTE' &&
+      !/md-alert/.test(block.className)
+    ) {
+      return handleQuoteEnter(block, e)
+    }
     if (!isTextBlock(block)) return false
     const range = readBlockRange(block)
     if (!range) return false
@@ -195,7 +237,7 @@ export function createVisualEditor(opts: VisualEditorOptions): VisualEditorHandl
     return false
   }
 
-  const commitBlock = (block = currentBlock()): boolean => {
+  const commitBlock = (block = currentBlock(), caretBlock?: number): boolean => {
     if (!block) return false
     const range = readBlockRange(block)
     if (!range) return false
@@ -229,6 +271,7 @@ export function createVisualEditor(opts: VisualEditorOptions): VisualEditorHandl
       blockStart: range.start,
       blockEnd: range.end,
       structural: insert.split('\n').length !== range.end - range.start,
+      ...(caretBlock != null ? { caretBlock } : {}),
     })
     return true
   }

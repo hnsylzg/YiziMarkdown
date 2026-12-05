@@ -84,8 +84,12 @@ function prefixLines(lines: string, prefix: string): string {
 }
 
 function paragraphText(node: VisualNode): string {
-  if (node.type === 'text') return serializeInline([node])
-  if (node.tag === 'p') return serializeInline(node.children)
+  if (node.type === 'text') return node.text.trim() ? serializeInline([node]) : ''
+  if (node.tag === 'p') {
+    const text = serializeInline(node.children)
+    // 只含 <br> 的空段落（可视化栏手动补的新行）序列化为空，不写成多余空行
+    return text.trim() ? text : ''
+  }
   return serializeInline([node])
 }
 
@@ -197,11 +201,15 @@ function serializeTable(node: VisualNode): string {
   return lines.join('\n')
 }
 
+/** 块级子节点：忽略预览 HTML 美化时产生的空白文本节点 */
+const blockChildren = (node: VisualNode): VisualNode[] =>
+  elementChildren(node).filter((child) => child.type === 'element' || child.text.trim() !== '')
+
 function serializeBlockquote(node: VisualNode): string {
   const classes = nodeClass(node)
   if (hasClass(node, 'md-alert')) {
     const type = /md-alert-(note|tip|important|warning|caution)/.exec(classes)?.[1]?.toUpperCase() || 'NOTE'
-    const children = elementChildren(node)
+    const children = blockChildren(node)
     const titleNode = children.find((child) => hasClass(child, 'md-alert-title'))
     const body = children.filter((child) => !hasClass(child, 'md-alert-title'))
     const defaultTitle = type.charAt(0) + type.slice(1).toLowerCase()
@@ -210,7 +218,7 @@ function serializeBlockquote(node: VisualNode): string {
     const bodyText = body.map(paragraphText).filter(Boolean).join('\n\n')
     return bodyText ? `${header}\n${prefixLines(bodyText, '> ')}` : header
   }
-  const bodyText = elementChildren(node).map(paragraphText).filter(Boolean).join('\n\n')
+  const bodyText = blockChildren(node).map(paragraphText).filter(Boolean).join('\n\n')
   return prefixLines(bodyText, '> ')
 }
 
