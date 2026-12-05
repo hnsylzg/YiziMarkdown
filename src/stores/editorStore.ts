@@ -2,13 +2,16 @@ import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { canonicalRemotePath } from '../lib/remotePath.ts'
 import {
+  DEFAULT_EDITOR_LAYOUT, migrateViewMode, type EditorLayout,
+} from '../lib/editorLayout.ts'
+import {
   createEditorStorage, isRecoverableFromDisk, META_KEY,
   type PendingContentLoad, type PersistedEditorState,
 } from '../lib/editorStorage.ts'
 
 export type SaveStatus = 'saved' | 'unsaved' | 'just-saved'
 
-export type ViewMode = 'edit' | 'live' | 'split' | 'preview'
+export type { EditorLayout }
 
 /**
  * 远程身份。存在即表示该 tab 是云端文档：
@@ -30,7 +33,7 @@ export interface FileTab {
   content: string
   isSaved: boolean
   saveStatus: SaveStatus
-  viewMode: ViewMode
+  layout: EditorLayout
   remote?: RemoteRef
 }
 
@@ -57,7 +60,7 @@ interface EditorState {
   /** 拖动排序：把 dragId 插到 targetId 之前（after=false）或之后（after=true） */
   moveTab: (dragId: string, targetId: string, after: boolean) => void
   updateContent: (content: string) => void
-  updateViewMode: (viewMode: ViewMode) => void
+  updateLayout: (layout: EditorLayout) => void
   markAsSaved: () => void
   /** 按 tab id 标记已保存（保存流程可能不在该 tab 处于激活态时完成） */
   markTabSaved: (tabId: string) => void
@@ -71,7 +74,7 @@ interface EditorState {
   addRecentFile: (filePath: string) => void
   removeRecentFile: (filePath: string) => void
   setActiveHeadingId: (id: string | null) => void
-  setViewMode: (tabId: string, viewMode: ViewMode) => void
+  setLayout: (tabId: string, layout: EditorLayout) => void
   cursorPosition: { line: number; column: number }
   setCursorPosition: (position: { line: number; column: number }) => void
   activeHeadingId: string | null
@@ -131,7 +134,7 @@ export const useEditorStore = create<EditorState>()(
         }
         const id = 'file-' + Date.now()
         const name = filePath.split('\\').pop()?.split('/').pop() || filePath
-        const newTab: FileTab = { id, name, filePath, content, isSaved: true, saveStatus: 'saved', viewMode: 'preview' }
+        const newTab: FileTab = { id, name, filePath, content, isSaved: true, saveStatus: 'saved', layout: DEFAULT_EDITOR_LAYOUT }
         set({ tabs: [...tabs, newTab], activeTabId: id })
         get().addRecentFile(filePath)
         return id
@@ -171,7 +174,7 @@ export const useEditorStore = create<EditorState>()(
         const name = remote.path.split('/').pop() || remote.path
         const newTab: FileTab = {
           id, name, filePath: cachePath, content,
-          isSaved: true, saveStatus: 'saved', viewMode: 'preview', remote,
+          isSaved: true, saveStatus: 'saved', layout: DEFAULT_EDITOR_LAYOUT, remote,
         }
         set({ tabs: [...tabs, newTab], activeTabId: id })
         return id
@@ -179,7 +182,7 @@ export const useEditorStore = create<EditorState>()(
 
       openNewFile: (content = '') => {
         const id = 'new-' + Date.now()
-        const newTab: FileTab = { id, name: '未命名新文件', filePath: null, content, isSaved: content === '', saveStatus: 'saved', viewMode: 'edit' }
+        const newTab: FileTab = { id, name: '未命名新文件', filePath: null, content, isSaved: content === '', saveStatus: 'saved', layout: DEFAULT_EDITOR_LAYOUT }
         set({ tabs: [...get().tabs, newTab], activeTabId: id })
         return id
       },
@@ -265,17 +268,17 @@ export const useEditorStore = create<EditorState>()(
         })
       },
 
-      updateViewMode: (viewMode) => {
+      updateLayout: (layout) => {
         const { tabs, activeTabId } = get()
         set({
-          tabs: tabs.map(t => t.id === activeTabId ? { ...t, viewMode } : t),
+          tabs: tabs.map(t => t.id === activeTabId ? { ...t, layout } : t),
         })
       },
 
-      setViewMode: (tabId, viewMode) => {
+      setLayout: (tabId, layout) => {
         const { tabs } = get()
         set({
-          tabs: tabs.map(t => t.id === tabId ? { ...t, viewMode } : t),
+          tabs: tabs.map(t => t.id === tabId ? { ...t, layout } : t),
         })
       },
 
@@ -354,7 +357,7 @@ export const useEditorStore = create<EditorState>()(
           content: state.pendingContentLoads.some(p => p.id === t.id) ? null : t.content,
           isSaved: t.isSaved,
           saveStatus: t.saveStatus,
-          viewMode: t.viewMode,
+          layout: t.layout,
           // 远程身份必须持久化：漏掉会让重启后的云端文档退化成"本地文件"，
           // Ctrl+S 只写缓存、永不 PUT，而用户以为已存到云端（静默丢数据）
           remote: t.remote,
@@ -380,7 +383,8 @@ export const useEditorStore = create<EditorState>()(
           return {
             id: t.id, name: t.name, filePath: t.filePath,
             content: t.content ?? '',
-            isSaved: t.isSaved, saveStatus, viewMode: t.viewMode,
+            isSaved: t.isSaved, saveStatus,
+            layout: migrateViewMode((t as any).layout ?? (t as any).viewMode),
             remote: t.remote ?? undefined,
           }
         })

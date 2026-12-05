@@ -71,7 +71,7 @@ const tab = (over: Partial<ContentTab> & { id: string }): ContentTab => ({
   content: '',
   isSaved: true,
   saveStatus: 'saved',
-  viewMode: 'edit',
+  layout: 'source',
   ...over,
 })
 
@@ -161,6 +161,17 @@ test('buildMetaTabs: 可省正文（已保存）没写成就不留，它本来�
   const clean = tab({ id: 'clean', content: 'C' })
   const meta = buildMetaTabs([clean], new Map())
   assert.equal(meta[0].content, null)
+})
+
+test('buildMetaTabs preserves layout and tolerates a legacy viewMode record', () => {
+  const tabs: ContentTab[] = [
+    tab({ id: 'a', content: 'x', layout: 'visual' }),
+    tab({ id: 'b', content: 'y', layout: 'split', viewMode: 'preview' }),
+  ]
+  const meta = buildMetaTabs(tabs, new Map())
+  assert.equal(meta[0].layout, 'visual')
+  assert.equal(meta[1].layout, 'split')
+  assert.equal('viewMode' in meta[1], false, '旧字段不应再写回持久化记录')
 })
 
 // ---------- 适配器：正常读写 ----------

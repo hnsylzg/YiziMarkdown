@@ -29,7 +29,8 @@
  * 把磁盘上的文件截断成空。
  */
 import type { PersistStorage, StorageValue } from 'zustand/middleware'
-import type { RemoteRef, SaveStatus, ViewMode } from '../stores/editorStore'
+import type { RemoteRef, SaveStatus } from '../stores/editorStore'
+import type { EditorLayout } from './editorLayout.ts'
 
 /** 清单键名。沿用旧版键名：旧版数据就在这个键里，改名会丢掉所有人的标签页 */
 export const META_KEY = 'yizimarkdown-editor'
@@ -61,7 +62,9 @@ export interface ContentTab {
   content: string | null
   isSaved: boolean
   saveStatus: SaveStatus
-  viewMode: ViewMode
+  layout: EditorLayout
+  /** 旧记录字段：只在读取旧清单时出现，写回时由 buildMetaTabs 剥离 */
+  viewMode?: string
   remote?: RemoteRef
 }
 
@@ -156,11 +159,16 @@ export function buildMetaTabs(
   tabs: ReadonlyArray<ContentTab>,
   known: ReadonlyMap<string, string | null>
 ): ContentTab[] {
+  /** 写回清单前剥掉旧字段，避免 `viewMode` 永远留在新记录里 */
+  const withoutLegacy = (tab: ContentTab, content: string | null): ContentTab => {
+    const { viewMode: _legacy, ...rest } = tab
+    return { ...rest, content }
+  }
   return tabs.map((tab) => {
-    if (typeof tab.content !== 'string') return { ...tab, content: null }
-    if (known.get(tab.id) === tab.content) return { ...tab, content: null }
-    if (mustCacheContent(tab) && tab.content.length <= INLINE_CONTENT_LIMIT) return tab
-    return { ...tab, content: null }
+    if (typeof tab.content !== 'string') return withoutLegacy(tab, null)
+    if (known.get(tab.id) === tab.content) return withoutLegacy(tab, null)
+    if (mustCacheContent(tab) && tab.content.length <= INLINE_CONTENT_LIMIT) return withoutLegacy(tab, tab.content)
+    return withoutLegacy(tab, null)
   })
 }
 
