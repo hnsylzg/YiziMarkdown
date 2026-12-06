@@ -30,8 +30,8 @@ export const CONTENT_WIDTH_MAX = 1600
 export const CONTENT_WIDTH_DEFAULT = 900
 
 /** 编辑区与预览区共用的默认正文规格。 */
-export const DEFAULT_EDITOR_FONT_SIZE = 16
-export const DEFAULT_EDITOR_LINE_HEIGHT = 1.5
+export const DEFAULT_EDITOR_FONT_SIZE = 15
+export const DEFAULT_EDITOR_LINE_HEIGHT = 1.6
 
 /** 左侧文件/大纲侧栏宽度（px）的取值区间与默认值。
  *  最小宽度与默认值都取改动前固定的 260px —— 再窄会把顶部「文件/大纲/云端」标签挤变形。
@@ -98,6 +98,10 @@ export interface SettingsState {
 
   // 光标
   cursorStyle: 'text' | 'bold'
+  /** 图表与独立公式的对齐方式：center = 用户强制居中；theme = 交给主题决定 */
+  diagramAlign: 'theme' | 'center'
+  /** 独占一段的图片对齐方式：center = 用户强制居中；theme = 交给主题决定 */
+  imageAlign: 'theme' | 'center'
   mouseSpotlight: boolean
 
   // 预览模式排版
@@ -300,6 +304,8 @@ export const useSettingsStore = create<SettingsState>()(
 
       // 光标
       cursorStyle: 'text',
+      diagramAlign: 'theme',
+      imageAlign: 'theme',
       mouseSpotlight: true,
 
       // 外观
@@ -450,7 +456,9 @@ export const useSettingsStore = create<SettingsState>()(
       // v32: 文件关联跨版本记忆 —— 新增 assocMarkdown / assocEpub / assocAppliedVersion，
       //      升级后据此自动重放注册（AppImage 换文件名、便携版换目录都会让系统关联失效）
       // v33: 阅读模式隐藏「书卷翻页」动画（三端观感差）—— 旧存档里的 readerAnim=flip 回退到默认
-      version: 33,
+      // v34: 默认正文字号 16→15、行高 1.5→1.6（只迁移仍等于旧默认值的设置）
+      // v35: 图表/公式与图片对齐方式 diagramAlign / imageAlign（theme = 跟随主题，center = 强制居中）
+      version: 35,
       migrate: (persisted: unknown, persistedVersion: number) => {
         // 自动迁移旧字体栈到 MiSans 方案
         const oldFont = "'DengXian', 'Microsoft YaHei', 'Noto Sans SC', system-ui, sans-serif"
@@ -458,6 +466,21 @@ export const useSettingsStore = create<SettingsState>()(
         const state = persisted as Record<string, unknown>
         const fromVersion = Number.isFinite(persistedVersion) ? persistedVersion : 0
         if (state) {
+          // v34：默认字号 / 行高改为 15px / 1.6。只迁移仍等于旧默认值（16 / 1.5）的
+          // 存档，用户手动调过的值一律不动。
+          if (fromVersion < 34) {
+            if (state.fontSize === 16) state.fontSize = DEFAULT_EDITOR_FONT_SIZE
+            if (state.lineHeight === 1.5) state.lineHeight = DEFAULT_EDITOR_LINE_HEIGHT
+            if (state.previewFontSize === 16) state.previewFontSize = DEFAULT_EDITOR_FONT_SIZE
+            if (state.previewLineHeight === 1.5) state.previewLineHeight = DEFAULT_EDITOR_LINE_HEIGHT
+          }
+          // v35：图表/公式与图片对齐（旧存档没有该字段 ⇒ 跟随主题）
+          if (state.diagramAlign !== 'theme' && state.diagramAlign !== 'center') {
+            state.diagramAlign = 'theme'
+          }
+          if (state.imageAlign !== 'theme' && state.imageAlign !== 'center') {
+            state.imageAlign = 'theme'
+          }
           // v16：光标默认改为原生；旧版本的 bold 是旧默认，统一迁移一次。
           if (fromVersion < 16) state.cursorStyle = 'text'
           if (state.fontFamily === oldFont) state.fontFamily = newFont

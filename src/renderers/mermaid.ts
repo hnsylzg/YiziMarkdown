@@ -10,6 +10,7 @@
  */
 import type MarkdownIt from 'markdown-it'
 import { readThemePalette, type ThemePalette } from '../lib/themePalette.ts'
+import { normalizeMermaidSource } from '../lib/mermaidSource.ts'
 import { buildMermaidConfig } from './mermaidTheme.ts'
 
 let mermaidModule: any = null
@@ -82,7 +83,7 @@ export async function postRenderMermaid(container: HTMLElement, palette?: ThemeP
       if (!code.trim()) continue
       try {
         const id = `mmd-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
-        const { svg } = await mermaidModule.render(id, code)
+        const { svg } = await mermaidModule.render(id, normalizeMermaidSource(code))
         el.innerHTML = svg
       } catch (e) {
         el.innerHTML = errorHtml((e as Error).message || String(e))
@@ -99,7 +100,7 @@ export async function renderMermaidInto(el: HTMLElement, code: string, palette?:
   await enqueue(async () => {
     mermaidModule.initialize(buildMermaidConfig(theme, { htmlLabels: true }))
     const id = `cm-mmd-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
-    const { svg } = await mermaidModule.render(id, code)
+    const { svg } = await mermaidModule.render(id, normalizeMermaidSource(code))
     el.innerHTML = svg
   })
 }
@@ -210,7 +211,7 @@ export async function renderMermaidSvgForHtml(
     mermaidModule.initialize(buildMermaidConfig(palette, { htmlLabels: true }))
     const { svg } = await mermaidModule.render(
       `mmd-html-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
-      code,
+      normalizeMermaidSource(code),
     )
     return svg as string
   })
@@ -231,7 +232,7 @@ export async function renderMermaidSvgForExport(
     mermaidModule.initialize(buildMermaidConfig(palette, { htmlLabels }))
     const { svg } = await mermaidModule.render(
       `mmd-export-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
-      code,
+      normalizeMermaidSource(code),
     )
     return inlineSvgStyles(svg as string)
   })

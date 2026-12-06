@@ -331,6 +331,8 @@ export const ru = {
     sourceLayout: 'Макет исходника',
     fontSize: 'Размер шрифта: {n}px',
     lineHeight: 'Межстрочный интервал: {n}',
+    diagramAlign: 'Центрировать диаграммы и формулы',
+    imageAlign: 'Центрировать изображения',
     previewLayout: 'Макет предпросмотра',
     display: 'Отображение',
     showLineNumbers: 'Показывать номера строк',
@@ -913,6 +915,9 @@ export const ru = {
     copyFailed: 'Не удалось скопировать',
     tocEmpty: '(В этом документе нет заголовков)',
     imageLoadFailed: 'Не удалось загрузить изображение',
+    markmapZoomIn: 'Увеличить',
+    markmapZoomOut: 'Уменьшить',
+    markmapFit: 'По размеру окна',
   },
   pptxExport: {
     title: 'Экспорт PPTX',

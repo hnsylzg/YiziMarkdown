@@ -4,9 +4,8 @@ import {
   SaveAll, 
   FolderOpen, 
   Save,
-  Sun, 
-  Moon, 
-  PanelLeftClose,
+  Sun,
+  Moon,
   Search,
   Settings,
   Undo2,
@@ -82,7 +81,6 @@ interface ToolbarProps {
   onSaveAs: () => void
   /** 另存到云端（WebDAV） */
   onSaveToCloud: () => void
-  onToggleSidebar: () => void
   onToggleDark: () => void
   onInsertMarkdown: (markdown: string, mode?: 'wrap' | 'prefix' | 'ordered' | 'link' | 'tag' | 'block') => void
   /** 插入脚注（正文 [^n] + 文末定义行），逻辑在编辑器内（EditorRef.insertFootnote） */
@@ -112,7 +110,7 @@ interface ToolbarProps {
 const AUTO_COLLAPSE_THRESHOLD = 1380
 
 export default function Toolbar({
-  onNew, onNewFromTemplate, onOpen, onSave, onSaveAs, onSaveToCloud, onToggleSidebar, onToggleDark, onUndo, onRedo,
+  onNew, onNewFromTemplate, onOpen, onSave, onSaveAs, onSaveToCloud, onToggleDark, onUndo, onRedo,
   onInsertMarkdown, onInsertFootnote, onExport, pluginExports = [], onSearch, onSettings, onPresent, onRead, onAIChat,
   onAIWrite,
   onZen,
@@ -841,12 +839,6 @@ export default function Toolbar({
           accent
         />
 
-        <ToolbarButton 
-          icon={<PanelLeftClose size={16} />} 
-          tooltip={t('toolbar.toggleSidebar')} 
-          onClick={onToggleSidebar} 
-          accent
-        />
         <ToolbarButton icon={<Presentation size={16} />} tooltip={t('toolbar.present')} onClick={onPresent} accent />
         <ToolbarButton icon={<BookOpen size={16} />} tooltip={t('toolbar.read')} onClick={onRead} accent />
         {/* 禅模式锚点：进入禅后工具栏整体淡出，但 App 会按这个 span 的位置浮出一个

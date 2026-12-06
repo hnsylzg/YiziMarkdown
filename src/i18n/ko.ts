@@ -393,6 +393,8 @@ export const ko = {
     sourceLayout: '소스 레이아웃',
     fontSize: '글꼴 크기: {n}px',
     lineHeight: '줄 높이: {n}',
+    diagramAlign: '다이어그램 및 수식 가운데 정렬',
+    imageAlign: '이미지 가운데 정렬',
     previewLayout: '미리보기 레이아웃',
     display: '표시',
     showLineNumbers: '줄 번호 표시',
@@ -914,6 +916,9 @@ export const ko = {
     copyFailed: '복사 실패',
     tocEmpty: '(이 문서에는 제목이 없습니다)',
     imageLoadFailed: '이미지를 불러오지 못했습니다',
+    markmapZoomIn: '확대',
+    markmapZoomOut: '축소',
+    markmapFit: '보기에 맞추기',
   },
   pptxExport: {
     title: "PPTX 내보내기",

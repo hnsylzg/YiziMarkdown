@@ -44,9 +44,9 @@ const STRIP_HALF = 8
 const SCROLLBAR_GAP = 6
 
 interface Props {
-  /** 是否显示（并排 split 模式隐藏：两列各有各的居中列，一个手柄对不齐两处） */
+  /** 是否显示（侧栏打开时隐藏：两列各有各的居中列，一个手柄对不齐两处） */
   visible: boolean
-  /** 当前模式对应的正文列元素：源码/实时 = .cm-content，预览 = .editor-content */
+  /** 主栏对应的正文列元素：源码/可视化都是 CodeMirror 的 .cm-content */
   getContentEl: () => HTMLElement | null
   /** 当前模式承载滚动条的容器：源码/实时 = .cm-scroller，预览 = overflow:auto 的面板本身
    *  （手柄要避开的滚动条长在它上面，测宽度就找它） */

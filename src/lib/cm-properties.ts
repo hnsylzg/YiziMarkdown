@@ -189,6 +189,14 @@ class PropertiesWidget extends WidgetType {
     const style = document.createElement('style')
     style.textContent = `
       * { box-sizing: border-box; }
+      /* 面板底色 / 左侧强调线只包住属性内容：宿主的底部 0.75em 间距保持透明，
+         标题才不会看起来贴在面板上（宿主样式见 cm-live-blocks.ts）。 */
+      .panel {
+        border-left: 2px solid var(--editor-accent);
+        background: color-mix(in srgb, var(--editor-text, #333) 4%, transparent);
+        border-radius: 0 var(--radius-md, 8px) var(--radius-md, 8px) 0;
+        padding: calc(0.2em + 6px) 0 calc(0.8em + 6px) 10px;
+      }
       .head { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; font-size: 0.78em; color: var(--sidebar-text, #888); }
       .head .title { font-weight: 600; letter-spacing: 0.02em; }
       .head button { margin-left: auto; }
@@ -220,6 +228,7 @@ class PropertiesWidget extends WidgetType {
       /* 不支持 color-mix 的引擎（macOS 12 WKWebView 实测是 WebKit 15.6）：
          悬停/按钮反馈整块换成 rgba，否则这两个状态完全看不出变化。 */
       @supports not (color: color-mix(in srgb, red, blue)) {
+        .panel { background: rgba(128, 128, 128, 0.055); }
         .row:hover { background: var(--compat-text-8, rgba(128, 128, 128, 0.08)); }
         button:hover { background: var(--compat-text-8, rgba(128, 128, 128, 0.10)); }
       }
@@ -470,7 +479,10 @@ class PropertiesWidget extends WidgetType {
       commit(closeLine.from, closeLine.from, 'prop: \n')
     })
 
-    shadow.append(style, head, list, add)
+    const panel = document.createElement('div')
+    panel.className = 'panel'
+    panel.append(head, list, add)
+    shadow.append(style, panel)
     return host
   }
 

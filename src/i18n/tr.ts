@@ -393,6 +393,8 @@ export const tr = {
     sourceLayout: 'Kaynak düzeni',
     fontSize: 'Yazı boyutu: {n}px',
     lineHeight: 'Satır yüksekliği: {n}',
+    diagramAlign: 'Diyagramları ve formülleri ortala',
+    imageAlign: 'Görselleri ortala',
     previewLayout: 'Önizleme düzeni',
     display: 'Görüntü',
     showLineNumbers: 'Satır numaralarını göster',
@@ -914,6 +916,9 @@ export const tr = {
     copyFailed: 'Kopyalama başarısız',
     tocEmpty: '(Bu belgede başlık yok)',
     imageLoadFailed: 'Görsel yüklenemedi',
+    markmapZoomIn: 'Yakınlaştır',
+    markmapZoomOut: 'Uzaklaştır',
+    markmapFit: 'Görünüme sığdır',
   },
   pptxExport: {
     title: "PPTX dışa aktar",

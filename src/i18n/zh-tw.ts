@@ -337,6 +337,8 @@ export const zhTW = {
     sourceLayout: '源碼排版',
     fontSize: '字型大小: {n}px',
     lineHeight: '行高: {n}',
+    diagramAlign: '圖表 / 公式居中',
+    imageAlign: '圖片居中',
     previewLayout: '預覽排版',
     display: '顯示',
     showLineNumbers: '顯示行號',
@@ -930,6 +932,9 @@ export const zhTW = {
     copyFailed: '複製失敗',
     tocEmpty: '（目前文件沒有標題）',
     imageLoadFailed: '圖片載入失敗',
+    markmapZoomIn: '放大',
+    markmapZoomOut: '縮小',
+    markmapFit: '適應檢視',
   },
   pptxExport: {
     title: "匯出 PPTX",

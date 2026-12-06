@@ -113,6 +113,8 @@ const DEFAULTS_EDITOR = {
   previewLineHeight: DEFAULT_EDITOR_LINE_HEIGHT,
   showLineNumbers: true, wordWrap: true,
   cursorStyle: 'text' as const, mouseSpotlight: true,
+  diagramAlign: 'theme' as const,
+  imageAlign: 'theme' as const,
 }
 
 interface SettingsModalProps {
@@ -1098,6 +1100,26 @@ function EditorSettings() {
                 <input type="checkbox" checked={!store.tocFrame} onChange={(e) => store.setField('tocFrame', !e.target.checked)} className="settings-checkbox" />
               </label>
             </Row>
+            <Row label={t('settings.diagramAlign')}>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={store.diagramAlign === 'center'}
+                  onChange={(e) => store.setField('diagramAlign', e.target.checked ? 'center' : 'theme')}
+                  className="settings-checkbox"
+                />
+              </label>
+            </Row>
+            <Row label={t('settings.imageAlign')}>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={store.imageAlign === 'center'}
+                  onChange={(e) => store.setField('imageAlign', e.target.checked ? 'center' : 'theme')}
+                  className="settings-checkbox"
+                />
+              </label>
+            </Row>
           </Section>
           
           <Section title={t('settings.font')}>
@@ -1346,7 +1368,9 @@ function ShortcutsSettings() {
                     <div className="flex-shrink-0">
                       <span className="text-[0.75rem] text-[var(--editor-text)]">{t(action.labelKey)}</span>
                       {action.id === 'viewCycle' && (
-                        <span className="text-[0.6875rem] text-[var(--sidebar-text)] ml-1">{t('settings.viewCycleOrder')}</span>
+                        <span className="text-[0.6875rem] text-[var(--sidebar-text)] ml-1">
+                          {[t('tabbar.sourceMode'), t('tabbar.splitMode'), t('tabbar.liveMode')].join(' / ')}
+                        </span>
                       )}
                     </div>
                     <div className="flex items-center gap-1.5">

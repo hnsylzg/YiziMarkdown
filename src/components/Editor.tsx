@@ -10,7 +10,7 @@ import { Search, X, Replace as ReplaceIcon, ChevronUp, ChevronDown } from 'lucid
 import { languages } from '@codemirror/language-data'
 import { useSettingsStore } from '../stores/settingsStore'
 import { useEditorStore } from '../stores/editorStore'
-import { type EditorLayout } from '../lib/editorLayout'
+import { type EditorLayout, isSourceOpen, isVisualOpen } from '../lib/editorLayout'
 import { findOutlineByLine, computeOutlineItems } from '../lib/headingId'
 import { numberOrderedLines } from '../lib/listFormat'
 import { findMarkerNbspOffsets } from '../lib/markdownMarkerNbsp'
@@ -354,6 +354,7 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
   const livePaneRef = useRef<HTMLDivElement>(null)
   const [splitRatio, setSplitRatio] = useState(0.5)
   const [splitterDragging, setSplitterDragging] = useState(false)
+  /** 中间分隔线的宽度：两栏和分栏比例都按它计算 */
   const SPLITTER_PX = 7
   const editorRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<EditorView | null>(null)
@@ -383,8 +384,10 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
   const searchInputRef = useRef<HTMLInputElement>(null)
   const [searchMatches, setSearchMatches] = useState<number>(0)
   const [searchIndex, setSearchIndex] = useState<number>(-1)
-  const { fontFamily, fontSize, lineHeight, currentTheme, showLineNumbers, wordWrap, spellCheck, liveAnimationMode, cursorStyle, mouseSpotlight, enabledPlugins, pluginConfigs, inlineAIShortcut } = useSettingsStore()
+  const { fontFamily, fontSize, lineHeight, currentTheme, showLineNumbers, wordWrap, spellCheck, liveAnimationMode, cursorStyle, mouseSpotlight, enabledPlugins, pluginConfigs, inlineAIShortcut, diagramAlign } = useSettingsStore()
   const layout = externalLayout ?? 'visual'
+  const sourceOpen = isSourceOpen(layout)
+  const visualOpen = isVisualOpen(layout)
   // 长生命周期的闭包（初始化 effect / 无依赖 useCallback）读 ref，避免拿到初始布局。
   const layoutRef = useRef<EditorLayout>('visual')
   layoutRef.current = layout
@@ -519,7 +522,7 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
     useEditorStore.getState().setActiveHeadingId(item?.id ?? null)
   }, [getOutlineItems])
 
-  // 分栏：滚一栏带动另一栏；两栏都是 CodeMirror，行号一一对应。
+  // 并排：滚一栏带动另一栏；两栏都是 CodeMirror，行号一一对应。
   useEffect(() => {
     scrollCleanupRef.current?.()
     if (layout !== 'split' || !liveReady) {
@@ -593,7 +596,7 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
     return () => scroller.removeEventListener('scroll', onScroll)
   }, [layout, liveReady, reportOutlineAt, topLineOf])
 
-  // 布局切换：保存视口 1/3 处的行号，把新显示的栏滚到同一行。
+  // 布局切换：把新出现的栏对齐到当前阅读行。
   const prevLayoutRef = useRef(layout)
   useEffect(() => {
     const prev = prevLayoutRef.current
@@ -610,7 +613,7 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
     const atTop = prevView.scrollDOM.scrollTop <= 1
     const savedLine = atTop ? 1 : topLineOf(prevView)
 
-    // 只定位**新显示**的栏；从分栏切回单栏时另一栏本来就在原位，不能再滚一次。
+    // 只定位**新显示**的栏；收起一栏时另一栏本来就在原位，不能再滚一次。
     const sourceWasVisible = prev !== 'visual'
     const liveWasVisible = prev !== 'source'
     const sourceVisible = layout !== 'visual'
@@ -633,22 +636,22 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
     return () => ids.forEach((id) => cancelAnimationFrame(id))
   }, [layout])
 
-  // 隐藏栏必须彻底退出键盘/辅助技术可达性：
-  // 只改宽度和 pointer-events 不够 —— 隐藏的 CodeMirror 仍可被 view.focus() 聚焦，
-  // 用户会在看不见光标的情况下继续改文档。
+  // 收起的栏必须彻底退出键盘/辅助技术可达性：
+  // 只改宽度和 display 不够 —— 隐藏的 CodeMirror 仍可被 view.focus() 聚焦，
+  // 用户会在看不见光标的情况下继续改文档。inert 加在编辑器容器上，
+  // 而不是整栏上：收起后那条窄边的「展开」按钮必须仍然可以点。
   useEffect(() => {
-    const source = sourcePaneRef.current
-    const live = livePaneRef.current
-    if (source) (source as HTMLElement & { inert: boolean }).inert = layout === 'visual'
-    if (live) (live as HTMLElement & { inert: boolean }).inert = layout === 'source'
-    const hidden = layout === 'visual' ? source : layout === 'source' ? live : null
+    const source = editorRef.current
+    const live = liveEditorRef.current
+    if (source) (source as HTMLElement & { inert: boolean }).inert = !sourceOpen
+    if (live) (live as HTMLElement & { inert: boolean }).inert = !visualOpen
     const active = document.activeElement as HTMLElement | null
-    if (hidden && active && hidden.contains(active)) active.blur()
-    if (layout === 'visual') activePaneRef.current = 'visual'
-    else if (layout === 'source') activePaneRef.current = 'source'
-  }, [layout])
+    if (!sourceOpen && source && active && source.contains(active)) active.blur()
+    if (!visualOpen && live && active && live.contains(active)) active.blur()
+    if (layout !== 'split') activePaneRef.current = sourceOpen ? 'source' : 'visual'
+  }, [layout, sourceOpen, visualOpen])
 
-  /** 当前应该接收工具栏 / 搜索 / 撤销的视图（分栏时看最后聚焦的一栏）。 */
+  /** 当前应该接收工具栏 / 搜索 / 撤销的视图（并排时看最后聚焦的一栏）。 */
   const activeView = useCallback((): EditorView | null => {
     const currentLayout = layoutRef.current
     if (currentLayout === 'source') return viewRef.current
@@ -1177,7 +1180,7 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
         scrollToLine(target, true)
         target.focus()
       }
-      // 分栏时另一栏也滚到同一行；单栏布局下另一栏是隐藏的，不必动
+      // 并排时另一栏也滚到同一行；单栏布局下另一栏是收起的，不必动
       if (layout === 'split') {
         const other = target === viewRef.current ? liveViewRef.current : viewRef.current
         if (other) scrollToLine(other, false)
@@ -1703,10 +1706,10 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
     })
   }, [spellCheck, spellCheckCompartment])
 
-  // 主题 CSS 异步注入完成后，让实时栏的公式/Mermaid 等 widget 重新取色
+  // 主题 CSS 异步注入 / 图表对齐变化后，让实时栏的公式、Mermaid、Markmap widget 重建
   useEffect(() => {
     liveViewRef.current?.dispatch({ effects: liveThemeChanged.of(themeRevision) })
-  }, [themeRevision])
+  }, [themeRevision, diagramAlign])
 
   // 实时栏的主题 / 换行 / 拼写检查动态更新
   useEffect(() => {
@@ -2034,6 +2037,7 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
     window.addEventListener('pointercancel', finish)
   }
 
+  // 比例变化后重测两栏（拖动期间不做宽度过渡，见 .editor-panes--resizing）。
   useEffect(() => {
     const id = requestAnimationFrame(() => {
       viewRef.current?.requestMeasure()
@@ -2042,33 +2046,35 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
     return () => cancelAnimationFrame(id)
   }, [splitRatio])
 
+  const sourceFlex = !sourceOpen
+    ? '0 0 0px'
+    : layout === 'split'
+      ? `0 0 calc(${splitRatio * 100}% - ${splitRatio * SPLITTER_PX}px)`
+      : '1 1 0%'
+  const visualFlex = visualOpen ? '1 1 0%' : '0 0 0px'
+
   return (
     <div className="editor-container h-full flex flex-col">
-      <div ref={workspaceRef} className="flex-1 overflow-hidden flex relative">
-        {/* 源码栏：永远挂载（折叠时只隐藏，不销毁）——撤销、搜索、块编辑都依赖它 */}
+      <div
+        ref={workspaceRef}
+        className={`flex-1 overflow-hidden flex relative ${splitterDragging ? 'editor-panes--resizing' : ''}`}
+      >
+        {/* 源码栏：永远挂载（收起时只隐藏编辑器，不销毁）——撤销、搜索、块编辑都依赖它 */}
         <div
           ref={sourcePaneRef}
-          className="editor-pane"
-          style={{
-            flex: layout === 'split'
-              ? `0 0 calc(${splitRatio * 100}% - ${splitRatio * SPLITTER_PX}px)`
-              : layout === 'source' ? '1 1 100%' : '0 0 0%',
-            minWidth: 0,
-            minHeight: 0,
-            overflow: 'hidden',
-            width: layout === 'visual' ? 0 : undefined,
-            pointerEvents: layout === 'visual' ? 'none' : 'auto',
-          }}
+          className={`editor-pane editor-pane--source ${sourceOpen ? 'editor-pane--open' : 'editor-pane--collapsed'}`}
+          style={{ flex: sourceFlex }}
         >
           <div
             ref={editorRef}
             data-animation={liveAnimationMode}
             data-cursor={cursorStyle}
             className="cm-editor-container"
-            style={{ width: '100%', height: '100%' }}
+            style={{ flex: '1 1 0%', minHeight: 0, width: '100%' }}
           />
         </div>
-        {/* 经典两栏编辑器：一条可拖拽分隔条，拖动调整比例，双击回到 50/50 */}
+
+        {/* 两栏都开着时中间只有一条细线：可拖动调比例，双击回 50/50 */}
         {layout === 'split' && (
           <div
             className={`editor-splitter ${splitterDragging ? 'is-dragging' : ''}`}
@@ -2126,25 +2132,18 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
           />
         )}
 
-        {/* 可视化栏：旧实时编辑器（CodeMirror + live widgets）。永远挂载，折叠只隐藏。 */}
+        {/* 可视化栏：旧实时编辑器（CodeMirror + live widgets）。永远挂载，收起只隐藏编辑器。 */}
         <div
           ref={livePaneRef}
-          className="editor-pane"
-          style={{
-            flex: layout === 'split' ? '1 1 0%' : layout === 'visual' ? '1 1 100%' : '0 0 0%',
-            minWidth: 0,
-            minHeight: 0,
-            overflow: 'hidden',
-            width: layout === 'source' ? 0 : undefined,
-            pointerEvents: layout === 'source' ? 'none' : 'auto',
-          }}
+          className={`editor-pane editor-pane--visual ${visualOpen ? 'editor-pane--open' : 'editor-pane--collapsed'}`}
+          style={{ flex: visualFlex }}
         >
           <div
             ref={liveEditorRef}
             data-animation={liveAnimationMode}
             data-cursor={cursorStyle}
             className="cm-editor-container"
-            style={{ width: '100%', height: '100%' }}
+            style={{ flex: '1 1 0%', minHeight: 0, width: '100%' }}
           />
         </div>
 
@@ -2172,13 +2171,11 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
           />
         </div>
 
-        {/* 正文列宽度拖拽手柄：默认隐藏，鼠标移到正文列边缘才渐显（见组件内注释）。
-            并排（split）时两列各有各的居中列，一个手柄对不齐两处，故隐藏。 */}
+        {/* 正文列宽度拖拽手柄：单栏时显示；并排时两列各有各的居中列，一个手柄对不齐两处，隐藏。 */}
         <ContentWidthHandles
           visible={layout !== 'split'}
           mode={layout}
           getContentEl={() => {
-            // 两栏现在都是 CodeMirror，只是可视化栏带 live widgets。
             const host = layout === 'visual' ? liveEditorRef.current : editorRef.current
             return host?.querySelector<HTMLElement>('.cm-content') ?? null
           }}

@@ -393,6 +393,8 @@ export const uk = {
     sourceLayout: 'Макет коду',
     fontSize: 'Розмір шрифту: {n}px',
     lineHeight: 'Висота рядка: {n}',
+    diagramAlign: 'Центрувати діаграми та формули',
+    imageAlign: 'Центрувати зображення',
     previewLayout: 'Макет перегляду',
     display: 'Відображення',
     showLineNumbers: 'Показувати номери рядків',
@@ -914,6 +916,9 @@ export const uk = {
     copyFailed: 'Не вдалося скопіювати',
     tocEmpty: '(У цьому документі немає заголовків)',
     imageLoadFailed: 'Не вдалося завантажити зображення',
+    markmapZoomIn: 'Збільшити',
+    markmapZoomOut: 'Зменшити',
+    markmapFit: 'За розміром вікна',
   },
   pptxExport: {
     title: "Експорт PPTX",

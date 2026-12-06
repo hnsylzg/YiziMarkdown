@@ -424,6 +424,8 @@ export const sv = {
     sourceLayout: 'Källayout',
     fontSize: 'Teckenstorlek: {n}px',
     lineHeight: 'Radhöjd: {n}',
+    diagramAlign: 'Centrera diagram och formler',
+    imageAlign: 'Centrera bilder',
     previewLayout: 'Förhandsvisningslayout',
     display: 'Visning',
     showLineNumbers: 'Visa radnummer',
@@ -914,6 +916,9 @@ export const sv = {
     copyFailed: 'Kopieringen misslyckades',
     tocEmpty: '(Det här dokumentet har inga rubriker)',
     imageLoadFailed: 'Bilden kunde inte laddas',
+    markmapZoomIn: 'Zooma in',
+    markmapZoomOut: 'Zooma ut',
+    markmapFit: 'Anpassa till vy',
   },
   pptxExport: {
     title: "Exportera PPTX",

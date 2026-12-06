@@ -393,6 +393,8 @@ export const ja = {
     sourceLayout: 'ソースのレイアウト',
     fontSize: 'フォントサイズ: {n}px',
     lineHeight: '行の高さ: {n}',
+    diagramAlign: '図と数式を中央揃え',
+    imageAlign: '画像を中央揃え',
     previewLayout: 'プレビューのレイアウト',
     display: '表示',
     showLineNumbers: '行番号を表示',
@@ -914,6 +916,9 @@ export const ja = {
     copyFailed: 'コピーに失敗',
     tocEmpty: '（この文書に見出しはありません）',
     imageLoadFailed: '画像を読み込めません',
+    markmapZoomIn: '拡大',
+    markmapZoomOut: '縮小',
+    markmapFit: '表示に合わせる',
   },
   pptxExport: {
     title: "PPTX を書き出す",

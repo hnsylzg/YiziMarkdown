@@ -233,6 +233,29 @@ html.dark .mermaid-dark {
   display: block;
 }
 
+/* ===== Markmap 亮/暗双版本 ===== */
+
+.markmap-pair {
+  width: 100%;
+}
+
+.markmap-pair svg {
+  max-width: 100% !important;
+  height: auto !important;
+}
+
+.markmap-dark {
+  display: none;
+}
+
+html.dark .markmap-light {
+  display: none;
+}
+
+html.dark .markmap-dark {
+  display: block;
+}
+
 /* ===== 目录抽屉遮罩 ===== */
 
 .export-toc-backdrop {

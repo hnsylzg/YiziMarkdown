@@ -393,6 +393,8 @@ export const fr = {
     sourceLayout: 'Mise en page source',
     fontSize: 'Taille de police : {n}px',
     lineHeight: 'Hauteur de ligne : {n}',
+    diagramAlign: 'Centrer les diagrammes et formules',
+    imageAlign: 'Centrer les images',
     previewLayout: 'Mise en page aperçu',
     display: 'Affichage',
     showLineNumbers: 'Afficher les numéros de ligne',
@@ -914,6 +916,9 @@ export const fr = {
     copyFailed: 'Échec de la copie',
     tocEmpty: '(Ce document ne contient aucun titre)',
     imageLoadFailed: 'Échec du chargement de l’image',
+    markmapZoomIn: 'Zoom avant',
+    markmapZoomOut: 'Zoom arrière',
+    markmapFit: 'Ajuster à la vue',
   },
   pptxExport: {
     title: "Exporter en PPTX",

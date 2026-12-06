@@ -19,6 +19,7 @@ import { readClipboardText, writeClipboardText } from './clipboard.ts'
 import { getMarkdownIt } from './markdownRenderer.ts'
 import { useSettingsStore } from '../stores/settingsStore.ts'
 import { renderMermaidInto } from '../renderers/mermaid.ts'
+import { fitLiveMarkmapHeight, renderMarkmapInto } from '../renderers/markmap.ts'
 import { renderKatexToString } from '../renderers/katex.ts'
 import { readThemePalette } from './themePalette.ts'
 import {
@@ -59,7 +60,6 @@ import {
   setShadowRange,
 } from './shadowSelection.ts'
 import { inlinePairOf, toggleWrap } from './inlineWrap.ts'
-import { supportsColorMix } from './cssFeatures.ts'
 import hljs from './highlightCore.ts'
 import { StateField, StateEffect } from '@codemirror/state'
 import type { EditorState } from '@codemirror/state'
@@ -114,7 +114,7 @@ interface TableData {
  * 于是注释块 / 引用定义 / 公式块在实时模式下“点不进去”，只能靠键盘挪光标。
  * 注意：按钮、链接、表格单元格要保持自己的交互，不抢事件。
  */
-function revealSourceOnClick(el: HTMLElement, view: EditorView, pos: number): void {
+function revealSourceOnClick(el: HTMLElement, view: EditorView, pos: number, capture = false): void {
   el.addEventListener('mousedown', (e) => {
     const target = e.target as Element | null
     if (target && target.closest('a, button, input, textarea, select, label')) return
@@ -123,7 +123,7 @@ function revealSourceOnClick(el: HTMLElement, view: EditorView, pos: number): vo
     const anchor = Math.max(0, Math.min(pos, view.state.doc.length))
     view.dispatch({ selection: { anchor }, scrollIntoView: true })
     view.focus()
-  })
+  }, capture)
 }
 
 class MermaidWidget extends WidgetType {
@@ -159,6 +159,63 @@ class MermaidWidget extends WidgetType {
       el.textContent = this._code
       el.className += ' cm-live-block--mermaid-error'
     }
+  }
+  ignoreEvent(): boolean { return true }
+}
+
+class MarkmapWidget extends WidgetType {
+  private _code: string
+  constructor(
+    code: string,
+    private readonly pos: number,
+    /** 主题/明暗版本：变化时重建，让 Markmap 的节点颜色跟上主题 */
+    private readonly themeKey: string,
+  ) {
+    super()
+    this._code = code
+  }
+  eq(other: MarkmapWidget): boolean {
+    return other._code === this._code && other.pos === this.pos && other.themeKey === this.themeKey
+  }
+  private _timer: ReturnType<typeof setTimeout> | null = null
+  private _resize: ResizeObserver | null = null
+  toDOM(view: EditorView): HTMLElement {
+    const wrap = document.createElement('div')
+    wrap.className = 'cm-live-block cm-live-block--markmap'
+    const frame = document.createElement('div')
+    frame.className = 'cm-live-block--markmap-frame'
+    wrap.appendChild(frame)
+    // 与 Mermaid 一致：点击整块进入源码编辑。用捕获阶段，
+    // 否则 Markmap 节点自己的 mousedown 会 stopPropagation，点节点没反应。
+    revealSourceOnClick(wrap, view, this.pos, true)
+    if (this._timer) clearTimeout(this._timer)
+    this._timer = setTimeout(() => this.render(frame), 300)
+    return wrap
+  }
+  private async render(frame: HTMLElement): Promise<void> {
+    try {
+      const mm = await renderMarkmapInto(frame, this._code, readThemePalette(frame))
+      const svg = frame.querySelector<SVGSVGElement>('svg.markmap')
+      if (!svg || typeof ResizeObserver === 'undefined') return
+      // 分栏拖动 / 开关侧栏改变宽度后，重新按固定比例 1 排一次并重算高度。
+      // 只响应宽度变化，避免更新高度时 observer 自己再次触发。
+      this._resize?.disconnect()
+      let lastWidth = 0
+      this._resize = new ResizeObserver(() => {
+        const w = Math.max(1, Math.round(frame.clientWidth))
+        if (w === lastWidth) return
+        lastWidth = w
+        requestAnimationFrame(() => { void fitLiveMarkmapHeight(frame, svg, mm).catch(() => {}) })
+      })
+      this._resize.observe(frame)
+    } catch {
+      frame.textContent = this._code
+      frame.className += ' cm-live-block--markmap-error'
+    }
+  }
+  destroy(): void {
+    if (this._timer) clearTimeout(this._timer)
+    this._resize?.disconnect()
   }
   ignoreEvent(): boolean { return true }
 }
@@ -2169,7 +2226,8 @@ function buildBlockDecorations(state: EditorState): DecorationSet {
 
   // 数学公式 / Mermaid 是核心能力，永远可用；Mermaid 模块本身仍按需加载。
   const settings = useSettingsStore.getState()
-  const themeKey = `${settings.currentTheme}:${settings.isDark ? 'dark' : 'light'}:${liveThemeEpoch}`
+  // 对齐方式也会影响 Markmap 的 JS 变换，必须进 key 让 widget 重建。
+  const themeKey = `${settings.currentTheme}:${settings.isDark ? 'dark' : 'light'}:${liveThemeEpoch}:${settings.diagramAlign}`
 
   // 脚注全文分析：续行在 lezer 里是 CodeBlock，但不能当代码块渲染（也不该跳过行内扫描）
   const allLines = doc.toString().split('\n')
@@ -2262,9 +2320,19 @@ function buildBlockDecorations(state: EditorState): DecorationSet {
     }).range(doc.line(block.start).from, doc.line(block.end).to))
   }
 
+  // --- Markmap blocks（```markmap：Markdown 大纲 → 思维导图） ---
+  for (const block of codeBlocks) {
+    if (!block.fenced || block.lang.toLowerCase() !== 'markmap') continue
+    if (isCaretInside(block.start, block.end)) continue
+    ranges.push(Decoration.replace({
+      widget: new MarkmapWidget(block.code, doc.line(block.start).from, themeKey),
+      block: true,
+    }).range(doc.line(block.start).from, doc.line(block.end).to))
+  }
+
   // --- 普通代码块：高亮 + 语言标签 + 复制按钮（光标进入块内恢复源码） ---
   for (const block of codeBlocks) {
-    if (block.fenced && block.lang.toLowerCase() === 'mermaid') continue
+    if (block.fenced && ['mermaid', 'markmap'].includes(block.lang.toLowerCase())) continue
     if (isCaretInside(block.start, block.end)) continue
     const contentLine = block.fenced && block.start < block.end ? block.start + 1 : block.start
     ranges.push(Decoration.replace({
@@ -2547,25 +2615,22 @@ const liveBlocksTheme = EditorView.theme({
     cursor: 'var(--cursor-text, text)',
   },
   // 元信息属性面板（widget 本体在 cm-properties.ts，内部样式走 Shadow DOM）。
-  // 宿主做成"属性面板"观感，与源码模式里元信息块的样式保持一致。
-  // 同上：margin 改 padding（背景/borderLeft 随之覆盖整个占位区，观感不变）。
+  // 宿主只负责占位与下方间距：面板的底色 / 左侧强调线放在 Shadow DOM 的 .panel 上，
+  // 这样底部 0.75em（与段落间距一致）是**透明**的 —— 若把这段距离做成宿主的 padding，
+  // 底色会跟着延伸，标题看起来仍然贴着面板。
+  // 同上：margin 改 padding（间距进入高度图，点击命中不错位）。
   '.cm-live-block--properties': {
     margin: '0',
-    padding: 'calc(0.2em + 6px) 0 calc(0.8em + 6px) 10px',
+    padding: '0 0 0.75em',
     cursor: 'default',
-    borderLeft: '2px solid var(--editor-accent)',
-    // 旧 WebKit（macOS 12 WKWebView 实测 WebKit 15.6）不支持 color-mix；
-    // 带 var() 的 color-mix 属于「计算后无效」，会重置属性，层叠兜底无效，只能二选一。
-    background: supportsColorMix()
-      ? 'color-mix(in srgb, var(--editor-text) 4%, transparent)'
-      : 'rgba(128, 128, 128, 0.055)',
-    borderRadius: '0 var(--radius-md) var(--radius-md) 0',
   },
   '.cm-live-block--image img': {
     maxWidth: '100%',
     height: 'auto',
     borderRadius: '6px',
     display: 'block',
+    // 图片有独立对齐设置：img 是块级元素，用左右 margin 控制。
+    marginInline: 'var(--image-margin-inline)',
   },
   '.cm-live-block--broken': {
     color: 'var(--editor-text)',
@@ -2607,25 +2672,27 @@ const liveBlocksTheme = EditorView.theme({
     background: 'var(--editor-surface)',
     fontWeight: '600',
   },
-  // Mermaid
+  // Mermaid：只在设置/主题给出 --diagram-align 时覆盖；未设置时保留原有排版。
   '.cm-live-block--mermaid': {
-    textAlign: 'center',
+    textAlign: 'var(--diagram-align)',
     padding: '0.5em',
     overflow: 'auto',
   },
   '.cm-live-block--mermaid svg': {
     maxWidth: '100%',
     height: 'auto',
+    // SVG 是块级元素，text-align 管不到；对齐靠左右 margin。
+    marginInline: 'var(--diagram-margin-inline)',
   },
   '.cm-live-block--katex': {
     padding: '0.8em 1em',
-    textAlign: 'center',
+    textAlign: 'var(--diagram-align, center)',
     overflow: 'visible',
   },
   // 公式编辑态下方的小预览：与正式渲染区分开（更淡、更紧凑）
   '.cm-live-block--katex-preview': {
     padding: '0.35em 1em 0.6em',
-    textAlign: 'center',
+    textAlign: 'var(--diagram-align, center)',
     overflow: 'visible',
     opacity: '0.8',
     borderTop: '1px dashed var(--editor-border)',
@@ -2659,7 +2726,13 @@ const liveBlocksTheme = EditorView.theme({
   // 代码块：高亮 + 复制按钮（复用预览那套 .hljs / .code-block-* 全局样式）
   '.cm-live-block--code': {
     position: 'relative',
+    // 上下各留 0.5em 外间距；用透明边框而不是 padding，并配合
+    // background-clip: padding-box，让灰色代码块背景只包住代码本身，
+    // 不把外间距也涂灰。空行折叠在代码块相邻处不再叠一份段距。
     padding: '0',
+    borderTop: '0.5em solid transparent',
+    borderBottom: '0.5em solid transparent',
+    backgroundClip: 'padding-box',
     overflow: 'hidden',
     borderRadius: 'var(--radius-md)',
     backgroundColor: 'var(--code-block-bg)',
@@ -2673,7 +2746,9 @@ const liveBlocksTheme = EditorView.theme({
   },
   '.cm-live-block--code pre': {
     margin: '0',
-    padding: '0.9em 1em',
+    // 内边距只由全局 `.cm-live-block--code pre code { padding: 1em }` 提供，
+    // 与预览一致；这里再加一层会让代码块上下内外边距翻倍。
+    padding: '0',
     backgroundColor: 'transparent',
     overflowX: 'auto',
   },

@@ -9,14 +9,14 @@ import type { DocxExportOptions } from './components/DocxExportDialog'
 import type { PluginExportSource } from './components/PluginExportDialog'
 import ZenScrollIndicator from './components/ZenScrollIndicator'
 import ZenIcon from './components/ZenIcon'
-import { PanelLeftClose, PanelLeft, Loader2 } from 'lucide-react'
+import { Loader2 } from 'lucide-react'
 import { invokeTauri, invokeTauriOrThrow } from './lib/tauri'
 import {
   zenAllowedForLayout, zenEdgeRegionAt, pointInRect, shouldExitZenOnEscape,
   easeInOutCubic, ZEN_TIMING, zenEnterTotalMs, zenExitTotalMs,
   type ZenRegion, type ZenRect,
 } from './lib/zenMode'
-import { DEFAULT_EDITOR_LAYOUT } from './lib/editorLayout'
+import { DEFAULT_EDITOR_LAYOUT, toggleSourcePane, toggleVisualPane } from './lib/editorLayout'
 import { openRemote, save as saveToCloud, notifyRemoteDirChanged, hasCredentials, statRemote, readConditional, lookupCache } from './lib/webdav'
 import { runCloudCacheSync } from './lib/webdavSync'
 import { compareContent, byteLength, formatByteCount, parseServerTime, formatSavedAt, type RemoteVersionPrompt } from './lib/remoteVersion'
@@ -60,6 +60,7 @@ import { collectCodeHighlights } from './lib/docxCodeHighlight'
 import { prepareMarkdownForDocx, prepareMarkdownForPandoc, DOCX_TOC_MARKER } from './lib/docxPrepare'
 import { buildDocxLayout } from './lib/docxLayout'
 import { renderMermaidSvgForExport, renderMermaidSvgForHtml } from './renderers/mermaid'
+import { renderMarkmapSvgForHtml } from './renderers/markmap'
 import { readThemePalette, type ThemePalette } from './lib/themePalette'
 import { buildExportHtml as buildExportDocumentHtml } from './lib/exportHtml'
 import { sanitizeExportedPreviewHtml } from './lib/exportSanitize'
@@ -293,7 +294,7 @@ const fullScreenFallback = (
 
 function App() {
   const { t } = useI18n()
-  const { currentTheme, isDark, fontFamily, previewFontFamily, fontSize, lineHeight, previewFontSize, previewLineHeight, contentMaxWidth, uiTextScale, codeBlockWrap, codeBlockLineNumbers, tocFrame, enabledPlugins, pluginConfigs, setField, aiPanelOpen, updateSettings, userThemeEnabled, userThemeName, customCssBase, slideColStyle, slideColAlign, cursorStyle } = useSettingsStore()
+  const { currentTheme, isDark, fontFamily, previewFontFamily, fontSize, lineHeight, previewFontSize, previewLineHeight, contentMaxWidth, uiTextScale, codeBlockWrap, codeBlockLineNumbers, tocFrame, enabledPlugins, pluginConfigs, setField, aiPanelOpen, updateSettings, userThemeEnabled, userThemeName, customCssBase, slideColStyle, slideColAlign, cursorStyle, diagramAlign, imageAlign } = useSettingsStore()
   const {
     activeTabId, currentTab,
     openFile, openRemoteFile, openNewFile, closeTab, switchTab,
@@ -505,7 +506,26 @@ function App() {
     // 正文列最大宽度：源码(.cm-content) / 实时 / 预览(.editor-content) 共用这一个变量。
     // 只写"上限"，窗口更窄时各面板仍按 flex 自适应收窄，所以这里不需要关心窗口尺寸。
     if (contentMaxWidth) document.documentElement.style.setProperty('--content-max-width', `${contentMaxWidth}px`)
-  }, [fontFamily, previewFontFamily, fontSize, lineHeight, previewFontSize, previewLineHeight, contentMaxWidth])
+    // 图表 / 独立公式对齐：实时、预览、导出共用同一个变量。
+    // SVG 是块级元素，text-align 管不到它，额外给一个 margin-inline 变量。
+    // diagramAlign = 'theme' 时移除内联值，让主题 CSS 里的同名变量生效；
+    // 主题没定义时由核心 CSS 的 fallback（居中）兜底。
+    if (diagramAlign === 'center') {
+      document.documentElement.style.setProperty('--diagram-align', 'center')
+      document.documentElement.style.setProperty('--diagram-margin-inline', 'auto')
+    } else {
+      document.documentElement.style.removeProperty('--diagram-align')
+      document.documentElement.style.removeProperty('--diagram-margin-inline')
+    }
+    // 图片用独立设置；同样在 'theme' 时移除内联值，让主题变量生效。
+    if (imageAlign === 'center') {
+      document.documentElement.style.setProperty('--image-align', 'center')
+      document.documentElement.style.setProperty('--image-margin-inline', 'auto')
+    } else {
+      document.documentElement.style.removeProperty('--image-align')
+      document.documentElement.style.removeProperty('--image-margin-inline')
+    }
+  }, [fontFamily, previewFontFamily, fontSize, lineHeight, previewFontSize, previewLineHeight, contentMaxWidth, diagramAlign, imageAlign])
 
   // 界面字号：只影响 UI 的 rem 字号/图标，不改变面板尺寸和文档内容。
   // 字号变化后触发 resize，让 CodeMirror / 阅读布局重新测量。
@@ -688,9 +708,9 @@ function App() {
         // 只给表格骨架，不预填「列1/列2/列3」等占位内容
         case 'table': editorRef.current?.insertMarkdown('|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n'); break
         case 'horizontalRule': editorRef.current?.insertHorizontalRule(); break
-        // 布局循环切换：仅源码 → 仅可视化 → 并列 → 仅源码
+        // F3：在源码单栏 → 并排 → 可视化单栏之间循环
         case 'viewCycle': {
-          const order = ['source', 'visual', 'split'] as const
+          const order = ['source', 'split', 'visual'] as const
           const tab = useEditorStore.getState().currentTab()
           const cur = tab?.layout || DEFAULT_EDITOR_LAYOUT
           const idx = order.indexOf(cur)
@@ -1057,7 +1077,7 @@ function App() {
    *
    * 消隐式而不是塌陷式：只切一个布尔，所有界面构件**原地**淡出（CSS 只动 opacity），
    * 不改任何 width/height/grid/transform —— 正文列的矩形全程逐像素不变。
-   * 只服务编辑态（源码 / 实时），分栏、预览、阅读、演示都不进禅境。
+   * 只服务单栏编辑态（源码 / 可视化），打开侧栏或进入阅读 / 演示都不进禅境。
    */
   const toggleZenMode = useCallback((force?: boolean) => {
     const prev = zenModeRef.current
@@ -2163,11 +2183,10 @@ function App() {
     // 否则暗色下会保留亮色图的浅底/浅字。这里同时渲染亮色 + 暗色两版，
     // 由导出页 CSS 根据 .dark 切换；PDF 固定用亮色版，避免白纸上的深色图。
     const prepareMermaidForExport = async (html: string, print: boolean): Promise<string> => {
-      if (!html.includes('mermaid')) return html
+      if (!html.includes('mermaid') && !html.includes('markmap')) return html
       const host = document.createElement('div')
       host.innerHTML = html
       const blocks = Array.from(host.querySelectorAll<HTMLElement>('.mermaid'))
-      if (!blocks.length) return html
 
       const paletteEl = contentEl || document.body
       const root = document.documentElement
@@ -2199,6 +2218,26 @@ function App() {
         ])
         if (lightSvg && darkSvg) {
           el.innerHTML = `<div class="mermaid-pair"><div class="mermaid-light">${lightSvg}</div><div class="mermaid-dark">${darkSvg}</div></div>`
+        }
+      }
+
+      // Markmap 思维导图：同 Mermaid 一样是渲染时烘进去的颜色，
+      // HTML 导出同时给亮/暗两版，PDF 固定亮色版。
+      const markmapBlocks = Array.from(host.querySelectorAll<HTMLElement>('.markmap[data-source]'))
+      for (const el of markmapBlocks) {
+        const code = el.getAttribute('data-source') || ''
+        if (!code.trim()) continue
+        if (print) {
+          const svg = await renderMarkmapSvgForHtml(code, lightPalette)
+          if (svg) el.innerHTML = svg
+          continue
+        }
+        const [lightSvg, darkSvg] = await Promise.all([
+          renderMarkmapSvgForHtml(code, lightPalette),
+          renderMarkmapSvgForHtml(code, darkPalette),
+        ])
+        if (lightSvg && darkSvg) {
+          el.innerHTML = `<div class="markmap-pair"><div class="markmap-light">${lightSvg}</div><div class="markmap-dark">${darkSvg}</div></div>`
         }
       }
       return host.innerHTML
@@ -2686,7 +2725,6 @@ function App() {
         onNewFromTemplate={handleNewFromTemplate}
         onOpen={handleOpenFile}
         onSave={handleSaveFile}
-        onToggleSidebar={() => setSidebarVisible(!sidebarVisible)}
         onToggleDark={() => setField('isDark', !isDark)}
         onInsertMarkdown={handleInsertMarkdown}
         onInsertFootnote={() => editorRef.current?.insertFootnote()}
@@ -2710,7 +2748,7 @@ function App() {
         onZen={() => toggleZenMode()}
       />
       
-      <TabBar onNew={handleNewFile} onPresent={startSlideshow} />
+      <TabBar onNew={handleNewFile} />
       
       <div className="app-body">
         <Sidebar 
@@ -2740,16 +2778,6 @@ function App() {
             }
           }}
         >
-          <button
-            onClick={() => setSidebarVisible(!sidebarVisible)}
-            className="zen-fade-aux absolute top-1 left-1 z-10 w-6 h-6 flex items-center justify-center rounded
-              text-[var(--editor-text)] opacity-40 hover:opacity-100 hover:bg-[var(--editor-hover)]
-              transition-opacity duration-150"
-            title={sidebarVisible ? t('app.collapseSidebar') : t('app.expandSidebar')}
-          >
-            {sidebarVisible ? <PanelLeftClose size={14} /> : <PanelLeft size={14} />}
-          </button>
-
           {/* 首页 or 编辑器 */}
           {activeTabId === null ? (
             <HomePage onOpenFile={handleOpenRecent} />
@@ -2800,13 +2828,17 @@ function App() {
         readingTime={readingTime}
         cursorLine={cursorPosition.line}
         cursorColumn={cursorPosition.column}
-        filePath={filePath}
         isSaved={isSaved}
         onToggleSidebar={() => setSidebarVisible(!sidebarVisible)}
         onOpenAbout={() => { setSettingsDefaultTab('about'); setIsSettingsOpen(true) }}
         storageWarning={storageWarning}
         onStorageWarningClick={openStorageCleanup}
         updateVersion={updateAvailableVersion}
+        sourceOpen={layout !== 'visual'}
+        visualOpen={layout !== 'source'}
+        onToggleSource={() => useEditorStore.getState().updateLayout(toggleSourcePane(layout))}
+        onToggleVisual={() => useEditorStore.getState().updateLayout(toggleVisualPane(layout))}
+        showViewToggles={activeTabId !== null}
       />
       
       {settingsMounted && (

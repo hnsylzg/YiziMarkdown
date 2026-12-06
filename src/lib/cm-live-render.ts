@@ -43,9 +43,11 @@ import {
   type ReferenceDefinition,
 } from './liveSyntax.ts'
 
+// 引用标记单独处理：中文输入法下逐字符隐藏会在 `> > ` 之间留下可见空格，
+// 嵌套引用还会缩进错位。改为整段前缀一次性隐藏（见 Blockquote 分支）。
 const HIDDEN_MARK_NODES = new Set<string>([
   'HeaderMark', 'EmphasisMark', 'StrikethroughMark',
-  'CodeMark', 'LinkMark', 'QuoteMark', 'LinkTitle', 'CodeInfo',
+  'CodeMark', 'LinkMark', 'LinkTitle', 'CodeInfo',
 ])
 
 const headingClass = (level: number) =>
@@ -108,11 +110,54 @@ class AlertTitleWidget extends WidgetType {
     return span
   }
 }
-const bulletItemLine = lineClass('cm-md-bullet-item')
-const orderedItemLine = lineClass('cm-md-ordered-item')
 const taskItemLine = lineClass('cm-md-task-item')
 const taskItemLineChecked = lineClass('cm-md-task-item-checked')
 const hrLine = lineClass('cm-md-hr-line')
+
+/**
+ * 无序列表圆点：替换源码里的 `- ` 本身，而不是用行首绝对定位的 ::before。
+ * 这样圆点跟着行首缩进一起排，嵌套列表不会全都贴在左边；
+ * 圆点是行内元素，也自然跟随当前行高，不会因为字号/行高变化而偏离文字基线。
+ */
+class BulletWidget extends WidgetType {
+  toDOM() {
+    const span = document.createElement('span')
+    span.className = 'cm-md-bullet-widget'
+    span.textContent = '•'
+    return span
+  }
+  eq() { return true }
+  ignoreEvent() { return true }
+}
+
+function bulletWidget() {
+  return Decoration.replace({ widget: new BulletWidget() })
+}
+
+/**
+ * 列表层级缩进：替换（或插入）行首 spacer。
+ * 第一级也给 0.8em 基准缩进（圆点/编号本身再占约 1.2em，文字约落在 2em 处），
+ * 之后每嵌套一级再加 2em，与预览的列表左内边距一致。
+ * 直接保留源码空格时，2 格空格只有约 8px，嵌套层级看起来像只缩进了一个字符。
+ */
+class ListIndentWidget extends WidgetType {
+  constructor(readonly level: number) { super() }
+  toDOM() {
+    const span = document.createElement('span')
+    span.className = 'cm-md-list-indent'
+    span.style.width = `${0.8 + this.level * 2}em`
+    return span
+  }
+  eq(other: ListIndentWidget) { return other.level === this.level }
+  ignoreEvent() { return true }
+}
+
+function listIndentWidget(level: number, pos: number, indent: number) {
+  const widget = new ListIndentWidget(level)
+  return indent > 0
+    ? Decoration.replace({ widget }).range(pos, pos + indent)
+    : Decoration.widget({ widget, side: -1 }).range(pos)
+}
 
 /** 创建任务列表 checkbox widget，和预览模式使用同样的 appearance:auto 样式 */
 class TaskCheckboxWidget extends WidgetType {
@@ -397,6 +442,29 @@ function hasAncestor(node: { parent: any }, name: string): boolean {
   return false
 }
 
+/** 引用行：行首（可带空白）至少一个 `>` */
+function isQuoteLineText(text: string): boolean {
+  return /^[ \t]*>/.test(text)
+}
+
+/** 只由引用标记组成的空行，如 `>`、`> >`、`>   ` */
+function isQuoteOnlyText(text: string): boolean {
+  return /^[ \t]*(?:>[ \t]*)+$/.test(text)
+}
+
+/** 引用前缀长度（含末尾那个空格）；无引用前缀返回 0 */
+function quotePrefixLength(text: string): number {
+  const m = /^[ \t]*(?:>[ \t]?)+/.exec(text)
+  return m ? m[0].length : 0
+}
+
+/** 引用层级（`> > x` = 2）；非引用行按 1 处理 */
+function quoteDepthOf(text: string): number {
+  const m = /^[ \t]*(?:>[ \t]?)+/.exec(text)
+  if (!m) return 1
+  return Math.min(4, (m[0].match(/>/g) || []).length || 1)
+}
+
 function buildDecorations(view: EditorView): DecorationSet {
   const sel = view.state.selection.main
   const fromLine = view.state.doc.lineAt(sel.from).number
@@ -426,6 +494,23 @@ function buildDecorations(view: EditorView): DecorationSet {
    * 「点一行」变成「整个列表都显示源码」。
    */
   const caretOnLine = (ln: number) => ln >= fromLine && ln <= toLine
+
+  /**
+   * 列表项的层级（1 起）= 祖先里 BulletList / OrderedList 的个数。
+   *
+   * 不能再用「行首空格数 ÷ 2」：有序列表的规范缩进取决于父级编号宽度
+   * （`1. ` 是 3 格、`10. ` 是 4 格），与无序列表的 2 格不同，
+   * 同一层的有序项会被算深一级，和上面的无序项错开。
+   */
+  const listDepthAt = (pos: number): number => {
+    let node: any = syntaxTree(view.state).resolveInner(Math.min(pos, doc.length), 1)
+    let depth = 0
+    while (node) {
+      if (node.name === 'BulletList' || node.name === 'OrderedList') depth++
+      node = node.parent
+    }
+    return depth
+  }
 
   /**
    * 光标是否落在某个围栏代码块内（用块节点范围判断，而不是只看当前行）。
@@ -482,6 +567,86 @@ function buildDecorations(view: EditorView): DecorationSet {
 
   // 元信息块区间：块内一律不生成 Markdown 装饰（见下方 enter 里的说明）
   const fm = view.state.field(frontMatterField, false)
+
+  // ====== 空行折叠 ======
+  // Markdown 渲染里空行只是块分隔符，不占可见高度、也不是可编辑行。
+  // 代码块 / front matter 之外的空行一律压成 0 高；段落间距改由前一个
+  // 非空块的下边框提供（.cm-md-block-gap，0.75em），
+  // 连续多个空行也只产生这一份间距。
+  // 空行本身不可点击 / 编辑：blankCaretGuard 会把落到空行上的光标弹回
+  // 最近的非空行；只有刚输入产生的新空行（docChanged）暂时允许继续输入。
+  // 代码块与 front matter 内的空行是内容，不参与折叠。
+  const blankLineClass = Decoration.line({ class: 'cm-md-blank-line' })
+  const blockGapClass = Decoration.line({ class: 'cm-md-block-gap' })
+  // 引用结束后的段距：加在**下一行顶部**。若仍按旧逻辑加在引用行底部，
+  // 透明下边框会把引用竖条也拉长 0.75em（背景已裁掉，竖条还在），看起来像多了一截。
+  const gapTopClass = Decoration.line({ class: 'cm-md-block-gap-top' })
+  // 只有引用标记的空行：`>` 在非编辑行折叠掉，编辑时才展开显示。
+  const quoteBlankLineClass = Decoration.line({ class: 'cm-md-quote-blank-line' })
+  // 引用内部两段之间的空行：保留 0.5em 的引用底色 + 竖条，作为段间距
+  // （渲染结果里它只是一段间距，不是一整行空行）。
+  const quoteBlankGapClass = Decoration.line({ class: 'cm-md-quote-blank-line cm-md-quote-blank-gap' })
+  const seenGapLines = new Set<number>()
+  for (const { from, to } of view.visibleRanges) {
+    const lastBlankScanLn = doc.lineAt(Math.min(to, doc.length)).number
+    let prevNonBlankFrom: number | null = null
+    let prevBlank = false
+    for (let ln = doc.lineAt(from).number; ln <= lastBlankScanLn; ln++) {
+      const lo = doc.line(ln)
+      const inProtectedBlock = codeLines.has(ln) || !!(fm && lo.from >= fm.from && lo.to <= fm.to)
+      if (inProtectedBlock) {
+        prevBlank = false
+        continue
+      }
+      const quoteOnly = isQuoteOnlyText(lo.text)
+      // 光标正在这一行：不折叠，展开成可编辑行（显示 `>` 源码）。
+      if (quoteOnly && caretOnLine(ln)) {
+        prevBlank = false
+        continue
+      }
+      if (lo.text.trim() !== '' && !quoteOnly) {
+        prevNonBlankFrom = lo.from
+        prevBlank = false
+        continue
+      }
+      if (quoteOnly) {
+        // 引用内两段之间的空行：找到后面第一个真正的引用内容行，决定是否留段距。
+        let nextContentLn = ln + 1
+        while (
+          nextContentLn <= doc.lines &&
+          (doc.line(nextContentLn).text.trim() === '' || isQuoteOnlyText(doc.line(nextContentLn).text))
+        ) nextContentLn++
+        const nextIsQuote = nextContentLn <= doc.lines && isQuoteLineText(doc.line(nextContentLn).text)
+        ranges.push((!prevBlank && nextIsQuote ? quoteBlankGapClass : quoteBlankLineClass).range(lo.from))
+        prevBlank = true
+        continue
+      }
+      // 不再要求 !prevBlank：引用空行（`>`）会把 prevBlank 置真，
+      // 其后的真正空行仍然要把「引用 → 下一块」的段距补上。
+      // 同一段空行只处理一次由 seenGapLines 保证。
+      if (prevNonBlankFrom != null && !seenGapLines.has(prevNonBlankFrom)) {
+        // 代码块自带 1em 透明上下边框，空行段距在这里让位，避免上下间距翻倍。
+        let nextNonBlankLn = ln + 1
+        while (nextNonBlankLn <= doc.lines && doc.line(nextNonBlankLn).text.trim() === '') nextNonBlankLn++
+        const nextIsCode = nextNonBlankLn <= doc.lines && codeLines.has(nextNonBlankLn)
+        const prevLine = doc.lineAt(prevNonBlankFrom)
+        const prevIsCode = codeLines.has(prevLine.number)
+        if (isQuoteLineText(prevLine.text)) {
+          // 引用块结束：段距挂到下一行顶部，引用竖条在本行正常收尾。
+          // 下一块是代码时由代码自己的透明上边框提供间距，避免叠加。
+          seenGapLines.add(prevNonBlankFrom)
+          if (!nextIsCode && nextNonBlankLn <= doc.lines) {
+            ranges.push(gapTopClass.range(doc.line(nextNonBlankLn).from))
+          }
+        } else if (!nextIsCode && !prevIsCode) {
+          seenGapLines.add(prevNonBlankFrom)
+          ranges.push(blockGapClass.range(prevNonBlankFrom))
+        }
+      }
+      ranges.push(blankLineClass.range(lo.from))
+      prevBlank = true
+    }
+  }
 
   for (const { from, to } of view.visibleRanges) {
     tree.iterate({
@@ -608,13 +773,23 @@ function buildDecorations(view: EditorView): DecorationSet {
             : 'cm-md-quote-line'
           for (let ln = sL; ln <= eL; ln++) {
             const lo = view.state.doc.line(ln)
-            if (!seenQuoteLines.has(lo.from)) {
-              seenQuoteLines.add(lo.from)
-              ranges.push(lineClass(quoteCls).range(lo.from))
-            }
+            if (seenQuoteLines.has(lo.from)) continue
+            seenQuoteLines.add(lo.from)
+            const depth = quoteDepthOf(lo.text)
+            const caretHere = caretOnLine(ln)
+            const isAlertTitleLine = !!alert && ln === sL
+            const prefixLen = quotePrefixLength(lo.text)
+            // 引用前缀整段隐藏（而不是逐个 `>`）：`> > text` 里标记之间的空格
+            // 也要一起收起，否则嵌套引用会留下错位的空白缩进。
+            const hidePrefix = !caretHere && !isAlertTitleLine && prefixLen > 0
+            const padCls = (hidePrefix || isAlertTitleLine) && !isQuoteOnlyText(lo.text)
+              ? ` cm-md-quote-line-pad-${depth}`
+              : ''
+            ranges.push(lineClass(`${quoteCls} cm-md-quote-d${depth}${padCls}`).range(lo.from))
+            if (hidePrefix) ranges.push(hideDeco.range(lo.from, lo.from + prefixLen))
             // 标记行本身换成「图标 + 类型名」；光标在该行时保留源码，便于编辑。
-            if (alert && ln === sL && !caretOnLine(ln)) {
-              ranges.push(Decoration.replace({ widget: new AlertTitleWidget(alert.type, alert.title, view, lo.from) }).range(lo.from, lo.to))
+            if (isAlertTitleLine && !caretHere) {
+              ranges.push(Decoration.replace({ widget: new AlertTitleWidget(alert!.type, alert!.title, view, lo.from) }).range(lo.from, lo.to))
             }
           }
           return
@@ -643,19 +818,27 @@ function buildDecorations(view: EditorView): DecorationSet {
           const eL = view.state.doc.lineAt(Math.min(nTo, view.state.doc.length)).number
           for (let ln = sL; ln <= eL; ln++) {
             const lo = view.state.doc.line(ln)
+            const caret = caretOnLine(ln)
             // ⚠️ 必须按行判断（caretOnLine），不能用节点级 caretTouches：
             // BulletList 覆盖整个列表，节点级判断会让点一行时整个列表显示源码。
-            const plan = planListLine(lo.text, caretOnLine(ln))
+            const plan = planListLine(lo.text, caret)
             // 外层列表会把嵌套的有序子列表行也扫一遍 —— 交给 OrderedList 分支处理
             if (!plan || plan.kind === 'ordered' || plan.kind === 'task-ordered') continue
             // 同一行可能被父、子两层列表节点各扫一次；只装饰一次
             if (seenListLines.has(lo.from)) continue
             seenListLines.add(lo.from)
-            // 记号始终隐藏，光标行由 .cm-md-caret-line .cm-md-hiding-span 逐行还原源码
-            if (plan.marker) {
-              ranges.push(hideDeco.range(lo.from + plan.marker.from, lo.from + plan.marker.to))
-            }
+            // 第一级也给基准缩进，之后每级 +2em；层级按语法树算，
+            // 不按空格数（有序列表的规范缩进比无序多一格）。
+            ranges.push(listIndentWidget(
+              Math.max(0, listDepthAt(lo.from + plan.indentFrom + plan.indent) - 1),
+              lo.from + plan.indentFrom,
+              plan.indent,
+            ))
             if (plan.kind === 'task-bullet') {
+              // 任务项仍按原逻辑隐藏 `- [ ] `，光标行由 CSS 还原源码
+              if (plan.marker) {
+                ranges.push(hideDeco.range(lo.from + plan.marker.from, lo.from + plan.marker.to))
+              }
               if (!seenTaskLines.has(lo.from)) {
                 seenTaskLines.add(lo.from)
                 // 光标在本行时不渲染 checkbox（checkbox 在本行应为源码 `- [ ]`）
@@ -664,9 +847,15 @@ function buildDecorations(view: EditorView): DecorationSet {
                 }
               }
               ranges.push(plan.checked ? taskItemLineChecked.range(lo.from) : taskItemLine.range(lo.from))
-            } else {
-              ranges.push(bulletItemLine.range(lo.from))
+            } else if (!caret && plan.marker) {
+              // 普通无序项：把 `- ` 整个换成行内圆点。
+              // 行首缩进（嵌套列表的空格）保留在替换范围之前，圆点于是跟着缩进走。
+              ranges.push(bulletWidget().range(
+                lo.from + plan.marker.from,
+                lo.from + plan.marker.to,
+              ))
             }
+            // 光标行不替换：直接显示源码 `- `，便于编辑
           }
           return
         }
@@ -682,6 +871,13 @@ function buildDecorations(view: EditorView): DecorationSet {
             // 同上：嵌套列表节点会重复扫同一行
             if (seenListLines.has(lo.from)) continue
             seenListLines.add(lo.from)
+            // 第一级也给基准缩进，之后每级 +2em（与无序列表一致）；
+            // 层级同样按语法树算，避免有序列表的 3/4 格缩进被多算一级。
+            ranges.push(listIndentWidget(
+              Math.max(0, listDepthAt(lo.from + plan.indentFrom + plan.indent) - 1),
+              lo.from + plan.indentFrom,
+              plan.indent,
+            ))
             if (plan.marker) {
               ranges.push(hideDeco.range(lo.from + plan.marker.from, lo.from + plan.marker.to))
             }
@@ -693,9 +889,8 @@ function buildDecorations(view: EditorView): DecorationSet {
                 }
               }
               ranges.push(plan.checked ? taskItemLineChecked.range(lo.from) : taskItemLine.range(lo.from))
-            } else {
-              ranges.push(orderedItemLine.range(lo.from))
             }
+            // 普通有序列表：编号与行首缩进本身就是源码里的可见字符，无需额外装饰
           }
           return
         }
@@ -871,7 +1066,9 @@ export const liveEditHighlightStyle = HighlightStyle.define([
   { tag: t.strikethrough, textDecoration: 'line-through', color: 'var(--code-emphasis)' },
   { tag: t.link, color: 'var(--code-link)' },
   { tag: t.url, color: 'var(--code-link)' },
-  { tag: t.monospace, fontFamily: 'var(--font-mono)', color: 'var(--code-inline-fg)', backgroundColor: 'var(--code-inline-bg)', padding: '0.2em 0.4em', borderRadius: '5px' },
+  // 行内代码的底色 / 内边距由外层 `.cm-md-code` 统一提供；
+  // 这里若再给一层，内外两层 padding 会叠加，行内代码会明显变胖。
+  { tag: t.monospace, fontFamily: 'var(--font-mono)', color: 'var(--code-inline-fg)' },
   { tag: t.quote, color: 'var(--code-quote-fg)', fontStyle: 'italic' },
   // t.list: removed color to prevent CSS cascade conflict with .cm-md-code inside lists
   { tag: t.contentSeparator, color: 'var(--code-comment)' },
@@ -917,17 +1114,44 @@ export const liveEditTheme = EditorView.theme({
   '.cm-md-code': {
     fontFamily: 'var(--font-mono)', color: 'var(--code-inline-fg)',
     backgroundColor: 'var(--code-inline-bg)',
-    padding: '0.2em 0.4em', borderRadius: '5px',
+    padding: '0 0.2em', borderRadius: '3px',
   },
   '.cm-md-link': { color: 'var(--code-link)', textDecoration: 'underline', textUnderlineOffset: '2px' },
+  // 引用竖条用背景渐变画（而不是每行一条 border-left）：
+  //  · 嵌套引用可以在同一行画出 2~4 根竖条，位置与预览的嵌套层级一致；
+  //  · 引用结束后的透明段距不会把竖条拉长（背景会按 background-clip 裁掉）。
+  // 文本内边距只在「引用前缀已隐藏」时由 .cm-md-quote-line-pad-N 提供；
+  // 光标行保留 `> ` 源码，由源码本身缩进，不再叠加 padding。
   '.cm-md-quote-line': {
-    borderLeft: '3px solid var(--code-quote-bar)', paddingLeft: '12px',
     color: 'var(--code-quote-fg)', fontStyle: 'italic', backgroundColor: 'var(--code-quote-bg)',
   },
+  '.cm-md-quote-d1': {
+    backgroundImage: 'linear-gradient(to right, var(--code-quote-bar) 0 3px, transparent 3px)',
+  },
+  '.cm-md-quote-d2': {
+    backgroundImage: 'linear-gradient(to right, var(--code-quote-bar) 0 3px, transparent 3px 18px, var(--code-quote-bar) 18px 21px, transparent 21px)',
+  },
+  '.cm-md-quote-d3': {
+    backgroundImage: 'linear-gradient(to right, var(--code-quote-bar) 0 3px, transparent 3px 18px, var(--code-quote-bar) 18px 21px, transparent 21px 36px, var(--code-quote-bar) 36px 39px, transparent 39px)',
+  },
+  '.cm-md-quote-d4': {
+    backgroundImage: 'linear-gradient(to right, var(--code-quote-bar) 0 3px, transparent 3px 18px, var(--code-quote-bar) 18px 21px, transparent 21px 36px, var(--code-quote-bar) 36px 39px, transparent 39px 54px, var(--code-quote-bar) 54px 57px, transparent 57px)',
+  },
+  // 双写类名提升特异性：CodeMirror 的 `.cm-line` padding 规则会吃掉单类声明。
+  '.cm-md-quote-line.cm-md-quote-line-pad-1': { paddingLeft: '15px' },
+  '.cm-md-quote-line.cm-md-quote-line-pad-2': { paddingLeft: '33px' },
+  '.cm-md-quote-line.cm-md-quote-line-pad-3': { paddingLeft: '51px' },
+  '.cm-md-quote-line.cm-md-quote-line-pad-4': { paddingLeft: '69px' },
   // 提示块标题：与预览一致，图标由 CSS mask 绘制，标题文字由 widget 写入
   '.cm-md-alert-title': {
     display: 'inline-flex', alignItems: 'center', gap: '0.4em', maxWidth: '100%',
     fontStyle: 'normal', fontWeight: '600', fontSize: '0.92em', lineHeight: '1.4',
+    // align-items 只保证图标在标题盒内居中；标题盒本身默认按基线对齐，
+    // 在整行里会偏上约 2px。middle 让盒子相对行居中，-0.07em 再抵消
+    // 字体上升部/下降部不对称造成的偏差（用 em 而不是 px，字号变化时同步缩放）。
+    verticalAlign: 'middle',
+    position: 'relative',
+    top: '-0.07em',
     color: 'var(--alert-accent)',
   },
   '.cm-md-alert-title::before': {
@@ -950,13 +1174,54 @@ export const liveEditTheme = EditorView.theme({
     backgroundColor: 'var(--code-block-bg)',
     fontFamily: 'var(--font-mono)',
   },
-  // 无序列表：隐藏标记，显示圆点
-  '.cm-md-bullet-item': { paddingLeft: '1.5em', position: 'relative' },
-  '.cm-md-bullet-item::before': { content: '"\u2022"', position: 'absolute', left: '0.4em', color: 'var(--editor-text)' },
-  // 光标进入该行时 `- ` 被还原成源码，圆点必须让位，否则会显示成「• - 文本」
-  '.cm-md-caret-line.cm-md-bullet-item::before': { content: 'none' },
-  // 有序列表：保留数字标记，只加缩进
-  '.cm-md-ordered-item': { paddingLeft: '0.2em' },
+  // ====== 空行折叠（见 buildDecorations 里的「空行折叠」注释） ======
+  // 空行本身 0 高、不可见、不可点；段落间距由前一个非空块的
+  // .cm-md-block-gap（0.75em 透明下边框）提供。
+  // 用 border 而不是 padding：活动行 / 引用 / 代码块的背景默认只画到
+  // padding-box，不会把这段段距也涂上底色（否则看起来仍像一行空行）。
+  // ⚠️ 高度不能加过渡：CSS 过渡期间 CodeMirror 读到中间行高并写进高度图，
+  // 会导致点击落点整体漂移。选择器带 .cm-line 前缀以压过编辑主题的 .cm-line padding。
+  '.cm-line.cm-md-blank-line': {
+    height: '0',
+    minHeight: '0',
+    maxHeight: '0',
+    padding: '0',
+    overflow: 'hidden',
+  },
+  '.cm-line.cm-md-block-gap': {
+    borderBottom: '0.75em solid transparent',
+    backgroundClip: 'padding-box',
+  },
+  // 引用结束后的段距挂在下一行顶部，竖条随引用行一起收尾。
+  '.cm-line.cm-md-block-gap-top': {
+    borderTop: '0.75em solid transparent',
+    backgroundClip: 'padding-box',
+  },
+  // 只含 `>` 的引用空行：非编辑状态折叠。引用底色/竖条由引用行类提供，
+  // 高度 0 时不可见；两段之间的那一行保留 0.5em 高度作为段距。
+  '.cm-line.cm-md-quote-blank-line': {
+    height: '0',
+    minHeight: '0',
+    maxHeight: '0',
+    padding: '0',
+    lineHeight: '0',
+    overflow: 'hidden',
+  },
+  '.cm-line.cm-md-quote-blank-gap': {
+    height: '0.5em',
+    minHeight: '0.5em',
+    maxHeight: '0.5em',
+  },
+  // 无序列表：`- ` 在非光标行被替换成行内圆点
+  '.cm-md-bullet-widget': {
+    display: 'inline-block',
+    width: '1.2em',
+    color: 'var(--editor-text)',
+  },
+  // 列表层级缩进：宽度由 widget 按层级写成 level * 2em
+  '.cm-md-list-indent': {
+    display: 'inline-block',
+  },
   // 任务列表：隐藏标记，由 widget 插入真实 checkbox
   '.cm-md-task-item': { paddingLeft: '0' },
   '.cm-md-task-item-checked': { paddingLeft: '0' },
@@ -1058,10 +1323,62 @@ export const liveEditTheme = EditorView.theme({
   '.cm-selectionBackground': { backgroundColor: 'var(--code-selection-bg) !important', pointerEvents: 'none' },
 })
 
+/** 空行是否属于代码块 / front matter（这些位置的空行是内容，不折叠也不弹光标） */
+function isProtectedBlankLine(view: EditorView, pos: number): boolean {
+  const fm = view.state.field(frontMatterField, false)
+  if (fm && pos >= fm.from && pos <= fm.to) return true
+  const tree = syntaxTree(view.state)
+  let node: ReturnType<typeof tree.resolveInner> | null = tree.resolveInner(pos, 1)
+  while (node) {
+    if (node.name === 'FencedCode' || node.name === 'CodeBlock') return true
+    node = node.parent
+  }
+  return false
+}
+
+function nearestNonBlankLine(view: EditorView, fromLine: number, dir: -1 | 1) {
+  const doc = view.state.doc
+  for (let ln = fromLine; ln >= 1 && ln <= doc.lines; ln += dir) {
+    const line = doc.line(ln)
+    if (line.text.trim() !== '') return line
+  }
+  return null
+}
+
+/**
+ * 空行不是可编辑行：鼠标 / 方向键把光标落到空行上时，弹回最近的非空行。
+ * 刚由输入产生的空行（docChanged）允许继续输入 —— 否则 Enter 无法新建段落。
+ * 代码块 / front matter 里的空行是内容，不弹。
+ */
+const blankCaretGuard = ViewPlugin.fromClass(class {
+  private scheduled = false
+  update(u: ViewUpdate) {
+    if (!u.selectionSet || u.docChanged || u.view.composing) return
+    const sel = u.view.state.selection.main
+    if (!sel.empty) return
+    const line = u.view.state.doc.lineAt(sel.head)
+    if (line.text.trim() !== '') return
+    if (isProtectedBlankLine(u.view, line.from)) return
+    const prev = nearestNonBlankLine(u.view, line.number - 1, -1)
+    const next = nearestNonBlankLine(u.view, line.number + 1, 1)
+    const target = next ? next.from : prev ? prev.to : null
+    if (target == null || this.scheduled) return
+    this.scheduled = true
+    requestAnimationFrame(() => {
+      this.scheduled = false
+      if (!u.view.dom.isConnected) return
+      const cur = u.view.state.selection.main
+      if (!cur.empty || cur.head !== sel.head) return
+      u.view.dispatch({ selection: { anchor: target } })
+    })
+  }
+})
+
 export function liveEditExtension() {
   return [
     syntaxHighlighting(liveEditHighlightStyle),
     liveRenderPlugin,
+    blankCaretGuard,
     liveEditTheme,
     liveBlocksBundle(),
     // 元信息属性面板：只在实时模式挂载（源码模式保持原样显示 YAML）

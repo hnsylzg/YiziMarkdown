@@ -107,3 +107,15 @@ test('代码块：已注册语言高亮，未知语言退化为纯文本', () =>
   assert.ok(auto.includes('data-lang="auto"'), '未标注语言应走自动识别')
   assert.ok(auto.includes('hljs-keyword'), '自动识别应能高亮常见关键字')
 })
+
+test('markmap 围栏渲染为占位块并保留源码', () => {
+  const html = getMarkdownIt().render('```markmap\n# 根节点\n- 分支\n```')
+  assert.ok(html.includes('class="markmap"'), html)
+  assert.ok(html.includes('data-source="# 根节点\n- 分支\n"'), html)
+  assert.ok(!html.includes('hljs'), 'markmap 不应走代码高亮')
+})
+
+test('markmap 大小写与 info string 后缀都能识别', () => {
+  const html = getMarkdownIt().render('```Markmap title="demo"\n# 根\n```')
+  assert.ok(html.includes('class="markmap"'), html)
+})

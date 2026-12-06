@@ -337,6 +337,8 @@ export const en = {
     sourceLayout: 'Source Layout',
     fontSize: 'Font size: {n}px',
     lineHeight: 'Line height: {n}',
+    diagramAlign: 'Center diagrams & formulas',
+    imageAlign: 'Center images',
     previewLayout: 'Preview Layout',
     display: 'Display',
     showLineNumbers: 'Show line numbers',
@@ -932,6 +934,9 @@ export const en = {
     copyFailed: 'Copy failed',
     tocEmpty: '(This document has no headings)',
     imageLoadFailed: 'Image failed to load',
+    markmapZoomIn: 'Zoom in',
+    markmapZoomOut: 'Zoom out',
+    markmapFit: 'Fit to view',
   },
   pptxExport: {
     title: "Export PPTX",

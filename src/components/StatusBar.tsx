@@ -1,9 +1,9 @@
-import { invokeTauri } from '../lib/tauri'
-import { useState, useEffect } from 'react'
 import type { CSSProperties } from 'react'
-import { FileText, Clock, Check, FolderOpen, Save, PanelLeftClose, TriangleAlert, Download } from 'lucide-react'
+import {
+  FileText, Clock, Check, Save, PanelLeftClose, TriangleAlert, Download,
+  CodeXml, Sparkles,
+} from 'lucide-react'
 import { useI18n } from '../i18n'
-import { useSettingsStore, resolveBrandName } from '../stores/settingsStore'
 
 /**
  * 状态栏里「芯片」（更新提示、缓存警示）的统一样式：**文字色只能是 `--statusbar-text`**。
@@ -29,7 +29,6 @@ interface StatusBarProps {
   readingTime: number
   cursorLine: number
   cursorColumn: number
-  filePath: string | null
   isSaved: boolean
   onToggleSidebar?: () => void
   onOpenAbout?: () => void
@@ -39,22 +38,23 @@ interface StatusBarProps {
   onStorageWarningClick?: () => void
   /** 有新版本时的版本号（如 "0.3.5"）：版本号右侧多一行提示，点击进「版本与更新」看更新内容 */
   updateVersion?: string | null
+  /** 编辑区当前布局：状态栏右侧用它显示源码 / 可视化的开合状态 */
+  sourceOpen: boolean
+  visualOpen: boolean
+  onToggleSource: () => void
+  onToggleVisual: () => void
+  /** 首页没有文档时不显示视图开关 */
+  showViewToggles: boolean
 }
 
 export default function StatusBar({
   wordCount, readingTime, cursorLine, cursorColumn,
-  filePath, isSaved,
+  isSaved,
   onToggleSidebar, onOpenAbout, storageWarning, updateVersion,
   onStorageWarningClick,
+  sourceOpen, visualOpen, onToggleSource, onToggleVisual, showViewToggles,
 }: StatusBarProps) {
   const { t } = useI18n()
-  const brandName = useSettingsStore((s) => s.brandName)
-  const brand = resolveBrandName(brandName)
-  const [version, setVersion] = useState('')
-
-  useEffect(() => {
-    invokeTauri<string>('get_app_version').then((v) => { if (v) setVersion(v) })
-  }, [])
 
   return (
     <div className="statusbar">
@@ -67,10 +67,31 @@ export default function StatusBar({
         <PanelLeftClose size={12} />
       </button>
 
-      {filePath && (
-        <div className="flex items-center gap-1.5 max-w-[200px] truncate">
-          <FolderOpen size={12} />
-          <span className="truncate">{filePath}</span>
+      {/* 视图开关：各自开合源码 / 可视化；最后一栏的开关禁用，避免两栏同时关掉 */}
+      {showViewToggles && (
+        <div className="statusbar-view-toggles">
+          <button
+            type="button"
+            className="statusbar-item statusbar-view-toggle"
+            onClick={onToggleSource}
+            disabled={sourceOpen && !visualOpen}
+            aria-pressed={sourceOpen}
+            title={`${sourceOpen ? t('app.collapseSidebar') : t('app.expandSidebar')} ${t('tabbar.sourceMode')}`}
+            aria-label={`${sourceOpen ? t('app.collapseSidebar') : t('app.expandSidebar')} ${t('tabbar.sourceMode')}`}
+          >
+            <CodeXml size={13} />
+          </button>
+          <button
+            type="button"
+            className="statusbar-item statusbar-view-toggle"
+            onClick={onToggleVisual}
+            disabled={visualOpen && !sourceOpen}
+            aria-pressed={visualOpen}
+            title={`${visualOpen ? t('app.collapseSidebar') : t('app.expandSidebar')} ${t('tabbar.liveMode')}`}
+            aria-label={`${visualOpen ? t('app.collapseSidebar') : t('app.expandSidebar')} ${t('tabbar.liveMode')}`}
+          >
+            <Sparkles size={13} />
+          </button>
         </div>
       )}
 
@@ -86,11 +107,7 @@ export default function StatusBar({
 
       <div className="flex-1" />
 
-      <div className="statusbar-item" onClick={onOpenAbout} style={{ cursor: onOpenAbout ? 'pointer' : 'default' }} title={t('statusbar.about')}>
-        <span>{brand} {version}</span>
-      </div>
-
-      {/* 有新版本：版本号右侧一行提示。点击进「版本与更新」——更新卡片在那里，
+      {/* 有新版本：点击进「版本与更新」——更新卡片在那里，
           状态栏只负责让用户知道「有新东西」，不在状态栏里做安装动作 */}
       {updateVersion && (
         <div
@@ -103,8 +120,6 @@ export default function StatusBar({
           <span>{t('statusbar.updateAvailable', { v: updateVersion })}</span>
         </div>
       )}
-
-      <div className="flex-1" />
 
       <div className="flex items-center gap-1.5">
         <span>{t('statusbar.line', { n: cursorLine })}</span>

@@ -424,6 +424,8 @@ export const nl = {
     sourceLayout: 'Bronlay-out',
     fontSize: 'Lettergrootte: {n}px',
     lineHeight: 'Regelhoogte: {n}',
+    diagramAlign: 'Diagrammen en formules centreren',
+    imageAlign: 'Afbeeldingen centreren',
     previewLayout: 'Voorbeeldlay-out',
     display: 'Weergave',
     showLineNumbers: 'Regelnummers tonen',
@@ -914,6 +916,9 @@ export const nl = {
     copyFailed: 'Kopiëren mislukt',
     tocEmpty: '(Dit document heeft geen koppen)',
     imageLoadFailed: 'Afbeelding kon niet worden geladen',
+    markmapZoomIn: 'Inzoomen',
+    markmapZoomOut: 'Uitzoomen',
+    markmapFit: 'Aanpassen aan weergave',
   },
   pptxExport: {
     title: "PPTX exporteren",

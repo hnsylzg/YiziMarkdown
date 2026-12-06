@@ -393,6 +393,8 @@ export const pl = {
     sourceLayout: 'Układ kodu',
     fontSize: 'Rozmiar czcionki: {n}px',
     lineHeight: 'Wysokość linii: {n}',
+    diagramAlign: 'Wyśrodkuj diagramy i wzory',
+    imageAlign: 'Wyśrodkuj obrazy',
     previewLayout: 'Układ podglądu',
     display: 'Wyświetlanie',
     showLineNumbers: 'Pokaż numery linii',
@@ -914,6 +916,9 @@ export const pl = {
     copyFailed: 'Kopiowanie nie powiodło się',
     tocEmpty: '(Ten dokument nie ma nagłówków)',
     imageLoadFailed: 'Nie udało się wczytać obrazu',
+    markmapZoomIn: 'Powiększ',
+    markmapZoomOut: 'Pomniejsz',
+    markmapFit: 'Dopasuj do widoku',
   },
   pptxExport: {
     title: "Eksportuj PPTX",

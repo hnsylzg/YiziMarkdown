@@ -614,6 +614,9 @@ export interface ListLinePlan {
    * 而不是继续显示一个不是源码的 checkbox。
    */
   checkbox: number | null
+  /** 行首缩进（引用前缀之后）的起始位置与字符数，渲染层用它做层级缩进 */
+  indentFrom: number
+  indent: number
 }
 
 /**
@@ -627,25 +630,35 @@ export interface ListLinePlan {
  * 光标行由 `.cm-md-caret-line .cm-md-hiding-span` 还原成源码。
  */
 export function planListLine(lineText: string, caretOnLine: boolean): ListLinePlan | null {
+  // 引用块里的列表（`> - 项` / `> > - 项`）：先剥掉 `>` 前缀，
+  // 再按正文解析；返回的 marker / checkbox 位置要加回前缀长度。
+  const quoteMatch = /^\s*(?:>\s?)+/.exec(lineText)
+  const quoteLen = quoteMatch ? quoteMatch[0].length : 0
+  const body = quoteLen > 0 ? lineText.slice(quoteLen) : lineText
+
   // 无序任务：- [ ] / * [x] / + [ ]（保留行首缩进，嵌套任务靠它定位）
-  const bulletTask = /^(\s*)([-*+]\s)(\[[ xX\u00a0]\])(\s|$)/.exec(lineText)
+  const bulletTask = /^(\s*)([-*+]\s)(\[[ xX ]\])(\s|$)/.exec(body)
   if (bulletTask) {
     const indent = bulletTask[1].length
+    const markerFrom = quoteLen + indent
     return {
       kind: 'task-bullet',
       checked: /\[[xX]\]/.test(bulletTask[3]),
       marker: {
-        from: indent,
-        to: indent + bulletTask[2].length + bulletTask[3].length + (bulletTask[4] ? 1 : 0),
+        from: markerFrom,
+        to: markerFrom + bulletTask[2].length + bulletTask[3].length + (bulletTask[4] ? 1 : 0),
       },
-      checkbox: caretOnLine ? null : indent,
+      checkbox: caretOnLine ? null : markerFrom,
+      indentFrom: quoteLen,
+      indent,
     }
   }
 
   // 有序任务：1. [ ] / 2. [x]（编号保留 —— 预览里 <ol> 编号同样在 checkbox 前面）
-  const orderedTask = /^(\s*\d+[.)]\s+)(\[[ xX\u00a0]\])(\s|$)/.exec(lineText)
+  const orderedTask = /^(\s*\d+[.)]\s+)(\[[ xX ]\])(\s|$)/.exec(body)
   if (orderedTask) {
-    const markerFrom = orderedTask[1].length
+    const indent = /^\s*/.exec(body)?.[0].length ?? 0
+    const markerFrom = quoteLen + orderedTask[1].length
     return {
       kind: 'task-ordered',
       checked: /\[[xX]\]/.test(orderedTask[2]),
@@ -654,24 +667,37 @@ export function planListLine(lineText: string, caretOnLine: boolean): ListLinePl
         to: markerFrom + orderedTask[2].length + (orderedTask[3] ? 1 : 0),
       },
       checkbox: caretOnLine ? null : markerFrom,
+      indentFrom: quoteLen,
+      indent,
     }
   }
 
   // 普通无序列表：- / * / + 后跟空格
-  const bullet = /^(\s*)([-*+])\s/.exec(lineText)
+  const bullet = /^(\s*)([-*+])\s/.exec(body)
   if (bullet) {
     const indent = bullet[1].length
+    const markerFrom = quoteLen + indent
     return {
       kind: 'bullet',
       checked: false,
-      marker: { from: indent, to: indent + bullet[2].length + 1 },
+      marker: { from: markerFrom, to: markerFrom + bullet[2].length + 1 },
       checkbox: null,
+      indentFrom: quoteLen,
+      indent,
     }
   }
 
   // 普通有序列表：编号本身就是源码的一部分，没有可隐藏的记号
-  if (/^\s*\d+[.)]\s/.test(lineText)) {
-    return { kind: 'ordered', checked: false, marker: null, checkbox: null }
+  const ordered = /^(\s*)\d+[.)]\s/.exec(body)
+  if (ordered) {
+    return {
+      kind: 'ordered',
+      checked: false,
+      marker: null,
+      checkbox: null,
+      indentFrom: quoteLen,
+      indent: ordered[1].length,
+    }
   }
 
   return null

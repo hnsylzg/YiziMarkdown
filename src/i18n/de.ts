@@ -424,6 +424,8 @@ export const de = {
     sourceLayout: 'Quell-Layout',
     fontSize: 'Schriftgröße: {n}px',
     lineHeight: 'Zeilenhöhe: {n}',
+    diagramAlign: 'Diagramme und Formeln zentrieren',
+    imageAlign: 'Bilder zentrieren',
     previewLayout: 'Vorschau-Layout',
     display: 'Anzeige',
     showLineNumbers: 'Zeilennummern anzeigen',
@@ -914,6 +916,9 @@ export const de = {
     copyFailed: 'Kopieren fehlgeschlagen',
     tocEmpty: '(Dieses Dokument hat keine Überschriften)',
     imageLoadFailed: 'Bild konnte nicht geladen werden',
+    markmapZoomIn: 'Vergrößern',
+    markmapZoomOut: 'Verkleinern',
+    markmapFit: 'An Ansicht anpassen',
   },
   pptxExport: {
     title: "PPTX exportieren",

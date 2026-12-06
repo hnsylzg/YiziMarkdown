@@ -50,6 +50,9 @@ export const frontMatterField = StateField.define<{ from: number; to: number } |
 })
 
 const fmLine = Decoration.line({ class: 'cm-md-frontmatter-line' })
+// 末行额外留出与正文段落一致的 0.75em 间距：元信息块下方紧跟正文时，
+// 空行会被折叠成 0 高，没有这一份下边框就会贴在一起。
+const fmEndLine = Decoration.line({ class: 'cm-md-frontmatter-line cm-md-frontmatter-end' })
 
 function buildLines(view: EditorView): DecorationSet {
   const range = view.state.field(frontMatterField)
@@ -59,7 +62,9 @@ function buildLines(view: EditorView): DecorationSet {
   const first = doc.lineAt(range.from).number
   const last = doc.lineAt(Math.max(0, range.to - 1)).number
   const out = []
-  for (let n = first; n <= last; n++) out.push(fmLine.range(doc.line(n).from))
+  for (let n = first; n <= last; n++) {
+    out.push((n === last ? fmEndLine : fmLine).range(doc.line(n).from))
+  }
   return Decoration.set(out, true)
 }
 

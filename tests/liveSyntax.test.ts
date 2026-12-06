@@ -305,6 +305,44 @@ test('planListLine：无序列表记号按行计算，缩进保留', () => {
   assert.equal(planListLine('', false), null)
 })
 
+test('planListLine：引用块里的列表按 > 前缀偏移', () => {
+  const quoteBullet = planListLine('> - 引用项', false)
+  assert.equal(quoteBullet?.kind, 'bullet')
+  assert.deepEqual(quoteBullet?.marker, { from: 2, to: 4 })
+
+  assert.equal(planListLine('> 1. 引用有序', false)?.kind, 'ordered')
+  assert.equal(planListLine('> 普通引用', false), null)
+
+  const quoteTask = planListLine('> - [ ] 引用任务', false)
+  assert.equal(quoteTask?.kind, 'task-bullet')
+  assert.deepEqual(quoteTask?.marker, { from: 2, to: 8 })
+  assert.equal(quoteTask?.checkbox, 2)
+
+  const nested = planListLine('>   * 嵌套', false)
+  assert.deepEqual(nested?.marker, { from: 4, to: 6 })
+
+  const deepQuote = planListLine('> > + 深引用', false)
+  assert.deepEqual(deepQuote?.marker, { from: 4, to: 6 })
+})
+
+test('planListLine：行首缩进范围用于渲染层级缩进', () => {
+  const top = planListLine('- 顶级', false)
+  assert.equal(top?.indentFrom, 0)
+  assert.equal(top?.indent, 0)
+
+  const nested = planListLine('    - 两级', false)
+  assert.equal(nested?.indentFrom, 0)
+  assert.equal(nested?.indent, 4)
+
+  const ordered = planListLine('  1. 有序', false)
+  assert.equal(ordered?.indentFrom, 0)
+  assert.equal(ordered?.indent, 2)
+
+  const quote = planListLine('>   - 引用嵌套', false)
+  assert.equal(quote?.indentFrom, 2)
+  assert.equal(quote?.indent, 2)
+})
+
 test('planListLine：任务列表——光标不在本行才渲染 checkbox', () => {
   const away = planListLine('- [ ] 待办', false)
   assert.equal(away?.kind, 'task-bullet')

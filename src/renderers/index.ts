@@ -11,15 +11,19 @@ import { ensureKatex, extendKatexMarkdownIt, postRenderKatex } from './katex.ts'
 import {
   ensureMermaid, extendMermaidMarkdownIt, postRenderMermaid, renderMermaidSvgForExport,
 } from './mermaid.ts'
+import {
+  ensureMarkmap, extendMarkmapMarkdownIt, postRenderMarkmap, renderMarkmapSvgForHtml,
+} from './markmap.ts'
 
 /** 启动时预热数学公式；Mermaid 仍保持按需加载（只有出现图表才 import）。 */
 export function ensureCoreRenderers(): Promise<boolean> {
   return ensureKatex()
 }
 
-/** 所有 markdown-it 实例都安装核心扩展；Mermaid fence 不依赖重模块。 */
+/** 所有 markdown-it 实例都安装核心扩展；Mermaid / Markmap fence 不依赖重模块。 */
 export function extendCoreMarkdownIt(md: MarkdownIt): void {
   extendMermaidMarkdownIt(md)
+  extendMarkmapMarkdownIt(md)
   extendKatexMarkdownIt(md)
 }
 
@@ -32,6 +36,7 @@ export async function postRenderCore(
 ): Promise<void> {
   await postRenderKatex(container)
   await postRenderMermaid(container, palette, options?.htmlLabels ?? true)
+  await postRenderMarkmap(container, palette)
 }
 
-export { ensureMermaid, renderMermaidSvgForExport }
+export { ensureMarkmap, ensureMermaid, renderMarkmapSvgForHtml, renderMermaidSvgForExport }
