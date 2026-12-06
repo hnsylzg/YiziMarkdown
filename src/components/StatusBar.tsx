@@ -95,10 +95,8 @@ export default function StatusBar({
         </div>
       )}
 
-      <div className="flex items-center gap-1.5">
-        <span>{t('statusbar.line', { n: cursorLine })}</span>
-        <span>{t('statusbar.col', { n: cursorColumn })}</span>
-      </div>
+      <div className="flex items-center gap-1.5"><span>Markdown</span></div>
+      <div className="flex items-center gap-1.5"><span>UTF-8</span></div>
 
       <div className="flex items-center gap-1.5">
         {isSaved ? (
@@ -109,6 +107,11 @@ export default function StatusBar({
       </div>
 
       <div className="flex-1" />
+
+      <div className="flex items-center gap-1.5">
+        <span>{t('statusbar.line', { n: cursorLine })}</span>
+        <span>{t('statusbar.col', { n: cursorColumn })}</span>
+      </div>
 
       <div className="flex items-center gap-1.5">
         <FileText size={12} />
@@ -151,8 +154,6 @@ export default function StatusBar({
         </button>
       )}
 
-      <div className="flex items-center gap-1.5"><span>Markdown</span></div>
-      <div className="flex items-center gap-1.5"><span>UTF-8</span></div>
     </div>
   )
 }
