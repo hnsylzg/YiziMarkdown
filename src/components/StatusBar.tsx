@@ -96,6 +96,21 @@ export default function StatusBar({
       )}
 
       <div className="flex items-center gap-1.5">
+        <span>{t('statusbar.line', { n: cursorLine })}</span>
+        <span>{t('statusbar.col', { n: cursorColumn })}</span>
+      </div>
+
+      <div className="flex items-center gap-1.5">
+        {isSaved ? (
+          <><Check size={12} /><span>{t('statusbar.saved')}</span></>
+        ) : (
+          <><Save size={12} /><span>{t('statusbar.unsaved')}</span></>
+        )}
+      </div>
+
+      <div className="flex-1" />
+
+      <div className="flex items-center gap-1.5">
         <FileText size={12} />
         <span>{t('statusbar.chars', { n: wordCount })}</span>
       </div>
@@ -104,8 +119,6 @@ export default function StatusBar({
         <Clock size={12} />
         <span>{t('statusbar.readingTime', { n: readingTime })}</span>
       </div>
-
-      <div className="flex-1" />
 
       {/* 有新版本：点击进「版本与更新」——更新卡片在那里，
           状态栏只负责让用户知道「有新东西」，不在状态栏里做安装动作 */}
@@ -120,19 +133,6 @@ export default function StatusBar({
           <span>{t('statusbar.updateAvailable', { v: updateVersion })}</span>
         </div>
       )}
-
-      <div className="flex items-center gap-1.5">
-        <span>{t('statusbar.line', { n: cursorLine })}</span>
-        <span>{t('statusbar.col', { n: cursorColumn })}</span>
-      </div>
-
-      <div className="flex items-center gap-1.5">
-        {isSaved ? (
-          <><Check size={12} /><span>{t('statusbar.saved')}</span></>
-        ) : (
-          <><Save size={12} /><span>{t('statusbar.unsaved')}</span></>
-        )}
-      </div>
 
       {/* 本地缓存降级/写入失败：常驻提示，不随时间消失（配额满时持久化会静默失效）。
           可点击 —— 悬停给出的出路是「清理本地缓存」，否则报警只是干着急 */}
