@@ -1,18 +1,12 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react'
 import Toolbar from './components/Toolbar'
 import Sidebar from './components/Sidebar'
 import Editor, { EditorRef } from './components/Editor'
 import StatusBar from './components/StatusBar'
-import SettingsModal from './components/SettingsModal'
 import TabBar from './components/TabBar'
 import HomePage from './components/HomePage'
-import Slideshow from './components/Slideshow'
-import Reader from './components/Reader'
-import PptxExportDialog from './components/PptxExportDialog'
-import DocxExportDialog, { type DocxExportOptions } from './components/DocxExportDialog'
-import ExportResultDialog from './components/ExportResultDialog'
-import PluginExportDialog, { type PluginExportSource } from './components/PluginExportDialog'
-import AIChatPanel from './components/AIChatPanel'
+import type { DocxExportOptions } from './components/DocxExportDialog'
+import type { PluginExportSource } from './components/PluginExportDialog'
 import ZenScrollIndicator from './components/ZenScrollIndicator'
 import ZenIcon from './components/ZenIcon'
 import { PanelLeftClose, PanelLeft, Loader2 } from 'lucide-react'
@@ -25,7 +19,7 @@ import {
 import { DEFAULT_EDITOR_LAYOUT } from './lib/editorLayout'
 import { openRemote, save as saveToCloud, notifyRemoteDirChanged, hasCredentials, statRemote, readConditional, lookupCache } from './lib/webdav'
 import { runCloudCacheSync } from './lib/webdavSync'
-import { compareContent, byteLength, formatByteCount, type RemoteVersionPrompt } from './lib/remoteVersion'
+import { compareContent, byteLength, formatByteCount, parseServerTime, formatSavedAt, type RemoteVersionPrompt } from './lib/remoteVersion'
 import { parentPath, joinPath, baseName, canonicalRemotePath } from './lib/remotePath'
 import { saveActiveTab, markConflictResolved, dirOf } from './lib/saveRouter'
 import { adoptStagedAssets, cleanupPastedAssets, saveFileWithAssets, stagePendingAssets, type StagedAssets } from './lib/docAssets'
@@ -43,11 +37,20 @@ import { loadPlugin, unloadPlugin, getEnabledExporters, getStartupPluginIds } fr
 import { ensureCoreRenderers } from './renderers/index'
 import { useI18n, translate, getCurrentLang } from './i18n'
 import { refreshThemeCursorVars } from './lib/themeCursor'
-import { applyThemeStyles } from './lib/themeLoader'
+import { prepareThemeStyles, commitThemeStyles } from './lib/themeLoader'
+import { enterFullscreen, prewarmFullscreenPlatform } from './lib/fullscreen'
+import { installThemeColorMixFallback, refreshThemeColorMixFallback } from './lib/themeColorMix'
 import { deriveDocumentTitle } from './lib/docTitle'
+import {
+  presentationProgressKey, loadPresentationProgress, savePresentationProgress,
+  clearPresentationProgress, hasResumableProgress, clampPresentationProgress,
+} from './lib/presentationProgress'
+import { listPresentationScreens, isPresentationWindowOpen, openPresentationWindow } from './lib/presentationWindow'
+import { pickDefaultScreenId, type PresentationScreen } from './lib/presentationScreen'
+import { parseDeck } from './lib/slideDeck'
 import { splitFrontMatter } from './lib/frontMatter'
 import { deriveExportBaseName } from './lib/exportName'
-import CloudSaveDialog from './components/CloudSaveDialog'
+
 import { ContextMenuHost } from './components/ContextMenu'
 import UpdateNotice from './components/UpdateNotice'
 import { windowOps } from './lib/windowOps'
@@ -56,7 +59,7 @@ import { buildDocxPalette } from './lib/docxPalette'
 import { collectCodeHighlights } from './lib/docxCodeHighlight'
 import { prepareMarkdownForDocx, prepareMarkdownForPandoc, DOCX_TOC_MARKER } from './lib/docxPrepare'
 import { buildDocxLayout } from './lib/docxLayout'
-import { renderMermaidSvgForExport } from './renderers/mermaid'
+import { renderMermaidSvgForExport, renderMermaidSvgForHtml } from './renderers/mermaid'
 import { readThemePalette, type ThemePalette } from './lib/themePalette'
 import { buildExportHtml as buildExportDocumentHtml } from './lib/exportHtml'
 import { sanitizeExportedPreviewHtml } from './lib/exportSanitize'
@@ -65,6 +68,7 @@ import { isEpubPath } from './lib/epubPath'
 // 导出 PDF 用的内联样式（globals.css 已包含 Tailwind prose / 编辑器排版；KaTeX 样式保证公式还原）
 import globalsCss from './styles/globals.css?inline'
 import exportTocCss from './styles/export-toc.css?inline'
+import exportReaderCss from './styles/export-reader.css?inline'
 import katexCss from 'katex/dist/katex.min.css?inline'
 
 type OpenDialogResult = {
@@ -73,6 +77,24 @@ type OpenDialogResult = {
   filePath?: string
   /** 浏览器开发模式无法拿到真实路径，直接把 EPUB 字节带回来 */
   epubBytes?: Uint8Array
+}
+
+/**
+ * 本地副本的最后保存时间（Unix 毫秒）。
+ *
+ * 云端文档的 `filePath` 指向缓存镜像：镜像在「保存到云端 / 下载打开」时写入，
+ * 因此文件修改时间就是这份内容最后一次落到本机的时间。
+ * 读不到（文件被清掉、浏览器环境）时返回 null，界面显示占位符。
+ */
+const readLocalSavedAt = async (filePath: string | null | undefined): Promise<number | null> => {
+  if (!filePath) return null
+  try {
+    const meta = await invokeTauri<{ size: number; modified: number }>('get_file_meta', { path: filePath })
+    const ms = Number(meta?.modified)
+    return Number.isFinite(ms) && ms > 0 ? ms : null
+  } catch {
+    return null
+  }
 }
 
 // 打开文件对话框 - Tauri 环境用 Rust 命令，浏览器降级用 HTML input
@@ -95,7 +117,7 @@ const openFileDialog = async (): Promise<OpenDialogResult | null> => {
   return new Promise((resolve) => {
     const input = document.createElement('input')
     input.type = 'file'
-    input.accept = '.md,.markdown,.txt,.epub'
+    input.accept = '.md,.markdown,.mdown,.mkd,.mkdn,.mdwn,.txt,.epub'
     input.style.display = 'none'
 
     input.onchange = (e) => {
@@ -252,6 +274,23 @@ function animateFoldTo(
   }
 }
 
+// 首屏用不到的弹窗 / 全屏视图按需加载：主包只保留编辑器外壳，
+// 设置、演示、阅读器、导出弹窗和 AI 面板在打开时才加载对应 chunk。
+const SettingsModal = lazy(() => import('./components/SettingsModal'))
+const Slideshow = lazy(() => import('./components/Slideshow'))
+const Reader = lazy(() => import('./components/Reader'))
+const PptxExportDialog = lazy(() => import('./components/PptxExportDialog'))
+const DocxExportDialog = lazy(() => import('./components/DocxExportDialog'))
+const ExportResultDialog = lazy(() => import('./components/ExportResultDialog'))
+const PluginExportDialog = lazy(() => import('./components/PluginExportDialog'))
+const AIChatPanel = lazy(() => import('./components/AIChatPanel'))
+const CloudSaveDialog = lazy(() => import('./components/CloudSaveDialog'))
+
+/** 全屏视图懒加载时的底色，避免先闪一下主界面。 */
+const fullScreenFallback = (
+  <div className="fixed inset-0 z-[9998] bg-[var(--editor-bg)]" aria-hidden="true" />
+)
+
 function App() {
   const { t } = useI18n()
   const { currentTheme, isDark, fontFamily, previewFontFamily, fontSize, lineHeight, previewFontSize, previewLineHeight, contentMaxWidth, uiTextScale, codeBlockWrap, codeBlockLineNumbers, tocFrame, enabledPlugins, pluginConfigs, setField, aiPanelOpen, updateSettings, userThemeEnabled, userThemeName, customCssBase, slideColStyle, slideColAlign, cursorStyle } = useSettingsStore()
@@ -320,6 +359,22 @@ function App() {
   const [exportResultPath, setExportResultPath] = useState<string | null>(null)
   /** 从工具栏「先看演示效果 / 告警跳页」启动演示时的首屏页码（0-based） */
   const [slideshowStart, setSlideshowStart] = useState<number | undefined>(undefined)
+  /** 续播时该页已展开的片段数（与 slideshowStart 配套） */
+  const [slideshowFragStart, setSlideshowFragStart] = useState(0)
+  /** 进入演示时发现可续播进度：先问「继续 / 从头」，避免讲一半的课被迫重讲 */
+  const [resumePresentation, setResumePresentation] = useState<{
+    key: string
+    index: number
+    fragment: number
+    total: number
+    /** 续播目标屏幕；null = 主窗口内演示 */
+    screen: PresentationScreen | null
+  } | null>(null)
+  /** 多屏演示：选择在哪块屏幕播放（值为 null 时弹窗关闭） */
+  const [screenPicker, setScreenPicker] = useState<{
+    screens: PresentationScreen[]
+    selectedId: string | null
+  } | null>(null)
   /** 演示已打开时外部请求翻页：token 递增，保证同一页连续点两次也各跳一次 */
   const [slideJump, setSlideJump] = useState<{ index: number; token: number } | undefined>(undefined)
   const slideJumpTokenRef = useRef(0)
@@ -338,7 +393,39 @@ function App() {
   const [cloudSave, setCloudSave] = useState<{ tabId: string; path: string } | null>(null)
   const [cloudSaveBusy, setCloudSaveBusy] = useState(false)
   const [cloudSaveError, setCloudSaveError] = useState<string | null>(null)
+  /** AI 面板首次打开后再保持挂载：关闭时只隐藏，避免丢失当前对话。 */
+  const [aiPanelMounted, setAiPanelMounted] = useState(aiPanelOpen)
+  /** 设置面板同理：首次打开后保持挂载，关掉再开时保留自定义 CSS 等未提交草稿。 */
+  const [settingsMounted, setSettingsMounted] = useState(isSettingsOpen)
   const editorRef = useRef<EditorRef>(null)
+
+  useEffect(() => {
+    if (aiPanelOpen) setAiPanelMounted(true)
+  }, [aiPanelOpen])
+
+  useEffect(() => {
+    if (isSettingsOpen) setSettingsMounted(true)
+  }, [isSettingsOpen])
+
+  // 首屏渲染完成后再空闲预取设置与 AI 面板，第一次打开时不用等 chunk。
+  useEffect(() => {
+    let cancelled = false
+    const preload = () => {
+      if (cancelled) return
+      void import('./components/SettingsModal')
+      void import('./components/AIChatPanel')
+    }
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
+      cancelIdleCallback?: (id: number) => void
+    }
+    if (typeof w.requestIdleCallback === 'function') {
+      const id = w.requestIdleCallback(preload, { timeout: 3000 })
+      return () => { cancelled = true; w.cancelIdleCallback?.(id) }
+    }
+    const timer = setTimeout(preload, 2500)
+    return () => { cancelled = true; clearTimeout(timer) }
+  }, [])
   const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   // 启动后只对当前 WebDAV 地址/根目录跑一次缓存同步（手动同步不受此限制）
   const cloudSyncOnceRef = useRef<string | null>(null)
@@ -375,12 +462,23 @@ function App() {
   // 动态加载主题 CSS（含「自定义主题」= 基底主题 + user.css）。
   // 注入逻辑统一在 lib/themeLoader.ts —— 保存自定义 CSS 的路径复用同一函数；
   // 历史上两条路径各写一份，保存那条漏了提权 ⇒ 改了 CSS 保存后毫无反应、必须重启。
+  //
+  // 顺序很重要：先**异步读好**新主题 CSS（此时旧主题仍完整生效），再在同一个同步块里
+  // 写 <style> + 换 <html> 的 theme-* 类。之前 class 与样式各自独立更新，读盘期间
+  // 新 class 匹配不到任何主题 ⇒ 先回落到 globals 默认配色，再过渡到新主题，
+  // 视觉上就是「中间闪了一下别的主题」。
   useEffect(() => {
-    // 事件是主信号；promise 完成再 bump 一次，保证首次挂载时即使监听器时序偏晚也能重渲染。
-    applyThemeStyles(currentTheme, customCssBase).then(
-      () => setThemeCssRevision((v) => v + 1),
-      () => setThemeCssRevision((v) => v + 1),
-    )
+    let cancelled = false
+    prepareThemeStyles(currentTheme, customCssBase)
+      .then((prepared) => {
+        if (cancelled) return
+        commitThemeStyles(prepared)
+        setThemeCssRevision((v) => v + 1)
+      })
+      .catch(() => {
+        if (!cancelled) setThemeCssRevision((v) => v + 1)
+      })
+    return () => { cancelled = true }
   }, [currentTheme, customCssBase])
 
   // themeLoader 在主题/用户 CSS 落位后会派发事件：预览/实时等按 computed 取色的模块据此重渲染。
@@ -435,6 +533,30 @@ function App() {
   useEffect(() => {
     document.documentElement.classList.toggle('toc-frame-off', !tocFrame)
   }, [tocFrame])
+
+  // 文件关联自愈：用户开过「默认编辑器 / 默认阅读器」时，每次升级到新版本重放一次注册。
+  //
+  // 为什么需要：系统里的关联并不总是跨版本稳定 —— AppImage 换文件名后 desktop 条目 ID 变、
+  // 便携版换目录后注册表里的 exe 路径失效、安装器也可能重写关联。判断依据是版本号
+  // （assocAppliedVersion），只在「换过版本」时动作一次，不会每次都抢系统默认。
+  useEffect(() => {
+    const { assocMarkdown, assocEpub, assocAppliedVersion, updateSettings } = useSettingsStore.getState()
+    if (!assocMarkdown && !assocEpub) return
+    let alive = true
+    ;(async () => {
+      const version = await invokeTauri<string>('get_app_version')
+      if (!alive || !version || version === assocAppliedVersion) return
+      try {
+        if (assocMarkdown) await invokeTauriOrThrow<boolean>('associate_md_files')
+        if (assocEpub) await invokeTauriOrThrow<boolean>('associate_epub_files')
+        updateSettings({ assocAppliedVersion: version })
+      } catch (e) {
+        // 失败（例如 Linux 上还没安装 desktop 条目）留到下次启动再试，不打扰用户
+        console.warn('[file-assoc] re-apply failed:', e)
+      }
+    })()
+    return () => { alive = false }
+  }, [])
 
   // 自动保存（仅已保存过的文件）
   const activeTab = useEditorStore(s => s.tabs.find(t => t.id === s.activeTabId) ?? null)
@@ -742,20 +864,21 @@ function App() {
     }
   }, [activeTabId])
 
-  // 切换主题class
+  // 明暗模式 class：与主题切换解耦（主题 class 由 themeLoader 在样式就绪后同步切换）
   useEffect(() => {
-    // 动态移除所有 theme-* class，添加当前主题 class
-    document.documentElement.classList.forEach((cls) => {
-      if (cls.startsWith('theme-')) document.documentElement.classList.remove(cls)
-    })
-    document.documentElement.classList.add(`theme-${currentTheme}`)
-    
-    if (isDark) {
-      document.documentElement.classList.add('dark')
-    } else {
-      document.documentElement.classList.remove('dark')
-    }
-  }, [currentTheme, isDark])
+    document.documentElement.classList.toggle('dark', isDark)
+  }, [isDark])
+
+  // 平台检测预热：演示 / 阅读进入全屏时要用，提前把 IPC 结果拿到手，别卡在点击那一下
+  useEffect(() => { prewarmFullscreenPlatform() }, [])
+
+  // 旧引擎（macOS 12 WKWebView）没有 color-mix()：主题 token 需要在每次
+  // 主题 / 明暗 / 自定义 CSS 变化后重算（主题注入时由 themeLoader 触发，
+  // 这里兜住「只有 .dark 变化」的场景）。
+  useEffect(() => {
+    installThemeColorMixFallback()
+    refreshThemeColorMixFallback()
+  }, [isDark])
 
   // 光标样式：默认原生；选择「加粗」时才启用主题自绘箭头/I-beam。
   // 放在 body 上，让全站（编辑器、阅读、演示）都能按同一档切换。
@@ -864,7 +987,10 @@ function App() {
       const read = await readConditional(baseUrl, remote.path, remote.etag ?? null)
       if (read.notModified) return
       const remoteContent = read.content ?? ''
-      const cmp = await compareContent(tab.content, remoteContent)
+      const cmp = await compareContent(tab.content, remoteContent, {
+        localSavedAt: await readLocalSavedAt(tab.filePath),
+        remoteSavedAt: parseServerTime(stat.modified),
+      })
 
       // 逐行内容一致（含仅行尾差异）：静默刷新 ETag，避免以后保存误判冲突
       if (cmp.identical) {
@@ -910,6 +1036,21 @@ function App() {
     }, 1200)
     return () => clearTimeout(timer)
   }, [activeTabId, checkRemoteVersion])
+
+  // 开发期调试入口：绕过 20 秒节流，立即校验当前标签页的云端版本。
+  // 用法：DevTools 控制台执行 `__yiziCheckRemoteVersion()`（仅 dev 构建注册，生产会被摇掉）。
+  useEffect(() => {
+    if (!import.meta.env.DEV) return
+    const w = window as unknown as Record<string, unknown>
+    w.__yiziCheckRemoteVersion = () => {
+      const store = useEditorStore.getState()
+      const tab = store.tabs.find(t => t.id === store.activeTabId)
+      if (!tab) return false
+      void checkRemoteVersion(tab, { force: true })
+      return true
+    }
+    return () => { delete w.__yiziCheckRemoteVersion }
+  }, [checkRemoteVersion])
 
   /**
    * 禅模式开关（F9 / 工具栏 / 右键）。
@@ -1067,28 +1208,6 @@ function App() {
       events.forEach(ev => window.removeEventListener(ev, reset))
     }
   }, [zenMode, zenAwake])
-
-  // Esc 退出禅模式 —— 但让位给输入法组合与任何已打开的浮层（见 shouldExitZenOnEscape）。
-  // capture 阶段只做"判定"，不抢其它组件的 Esc；浮层打开时直接放行。
-  useEffect(() => {
-    if (!zenMode) return
-    const overlayOpen =
-      isSettingsOpen || showShortcutsPanel || isSearchOpen || docxDialogOpen ||
-      pptxDialog !== null || pluginExportDialog !== null || exportResultPath !== null ||
-      isReader || isSlideshow || epubSession !== null
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      if (!shouldExitZenOnEscape({ imeComposing: e.isComposing, overlayOpen })) return
-      e.preventDefault()
-      toggleZenMode(false)
-    }
-    window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
-  }, [
-    zenMode, toggleZenMode, isSettingsOpen, showShortcutsPanel, isSearchOpen,
-    docxDialogOpen, pptxDialog, pluginExportDialog, exportResultPath,
-    isReader, isSlideshow, epubSession,
-  ])
 
   // 收折编排：进入禅 = 逐块朝屏幕边收起（面板→工具栏→Tab→状态栏）；
   // 退出禅 = 严格反向；禅中 = 只跟随「边缘唤回」（目标区展开、其余收起）。
@@ -1351,6 +1470,28 @@ function App() {
     confirmingAll: boolean
   } | null>(null)
 
+  // 会盖住正文的浮层：禅模式 Esc 需要让位，划词浮栏也要跟着收起。
+  const overlayOpen =
+    isSettingsOpen || showShortcutsPanel || isSearchOpen || docxDialogOpen ||
+    pptxDialog !== null || pluginExportDialog !== null || exportResultPath !== null ||
+    isReader || isSlideshow || epubSession !== null ||
+    conflict !== null || remoteVersion !== null || cloudSave !== null ||
+    storageCleanup !== null
+
+  // Esc 退出禅模式 —— 但让位给输入法组合与任何已打开的浮层（见 shouldExitZenOnEscape）。
+  // capture 阶段只做"判定"，不抢其它组件的 Esc；浮层打开时直接放行。
+  useEffect(() => {
+    if (!zenMode) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      if (!shouldExitZenOnEscape({ imeComposing: e.isComposing, overlayOpen })) return
+      e.preventDefault()
+      toggleZenMode(false)
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [zenMode, toggleZenMode, overlayOpen])
+
   const openStorageCleanup = useCallback(() => {
     setStorageCleanup({
       usage: editorStorage.usage(),
@@ -1502,36 +1643,46 @@ function App() {
     if (!webdavBaseUrl) return
     const name = remotePath.split('/').pop() || remotePath
     showToast(t('cloud.opening', { name }))
+
+    // 已打开且本地有未保存修改：先比较正文。
+    // 不同则交给版本决策弹窗 —— 不静默覆盖编辑，也不静默忽略云端新版本。
+    const store = useEditorStore.getState()
+    const target = canonicalRemotePath(remotePath) ?? remotePath
+    const existing = opts?.reload
+      ? undefined
+      : store.tabs.find(t =>
+          t.remote && (canonicalRemotePath(t.remote.path) ?? t.remote.path) === target
+        )
+    // 打开会重写缓存镜像，本地保存时间必须在下载之前取
+    const localSavedAt = existing && !existing.isSaved
+      ? await readLocalSavedAt(existing.filePath)
+      : null
+
     try {
       const result = await openRemote(webdavBaseUrl, remotePath)
 
-      // 已打开且本地有未保存修改：先比较正文。
-      // 不同则交给版本决策弹窗 —— 不静默覆盖编辑，也不静默忽略云端新版本。
-      if (!opts?.reload) {
-        const store = useEditorStore.getState()
-        const target = canonicalRemotePath(remotePath) ?? remotePath
-        const existing = store.tabs.find(t =>
-          t.remote && (canonicalRemotePath(t.remote.path) ?? t.remote.path) === target
-        )
-        if (existing && !existing.isSaved) {
-          const cmp = await compareContent(existing.content, result.content)
-          if (!cmp.identical) {
-            remoteCheckAtRef.current.set(existing.id, Date.now())
-            remoteVersionOpenRef.current = true
-            setRemoteVersion({
-              tabId: existing.id,
-              remotePath,
-              name: existing.name,
-              localContent: existing.content,
-              remoteContent: result.content,
-              remoteEtag: result.etag,
-              remoteSize: byteLength(result.content),
-              localDirty: true,
-              missing: false,
-              comparison: cmp,
-            })
-            return
-          }
+      if (existing && !existing.isSaved) {
+        const stat = await statRemote(webdavBaseUrl, remotePath).catch(() => null)
+        const cmp = await compareContent(existing.content, result.content, {
+          localSavedAt,
+          remoteSavedAt: parseServerTime(stat?.modified),
+        })
+        if (!cmp.identical) {
+          remoteCheckAtRef.current.set(existing.id, Date.now())
+          remoteVersionOpenRef.current = true
+          setRemoteVersion({
+            tabId: existing.id,
+            remotePath,
+            name: existing.name,
+            localContent: existing.content,
+            remoteContent: result.content,
+            remoteEtag: result.etag,
+            remoteSize: byteLength(result.content),
+            localDirty: true,
+            missing: false,
+            comparison: cmp,
+          })
+          return
         }
       }
 
@@ -1838,14 +1989,124 @@ function App() {
     setIsSettingsOpen(prev => !prev)
   }, [])
 
-  // 进入演示模式（幻灯片全屏覆盖层）
-  const startSlideshow = useCallback(() => {
+  /** 启动独立演示窗口。失败只提示，主窗口照常可用 */
+  const openPresentationOn = useCallback(async (
+    tab: FileTab,
+    screen: PresentationScreen,
+    progressKey: string | null,
+    index: number,
+    fragment: number,
+  ) => {
+    // 主题取**点击瞬间**的设置（键盘入口的闭包可能是首帧的旧值）
+    const { currentTheme: theme, isDark: dark } = useSettingsStore.getState()
+    try {
+      await openPresentationWindow({
+        content: tab.content,
+        title: tab.name,
+        initialSlide: index,
+        initialFragment: fragment,
+        theme,
+        dark,
+        baseDir: tab.filePath ? dirOf(tab.filePath) : null,
+        progressKey,
+      }, screen)
+      showToast(translate(getCurrentLang(), 'slideshow.screenOpened'))
+    } catch (e) {
+      console.error('[presentation] failed to open presentation window:', e)
+      showToast(translate(getCurrentLang(), 'slideshow.screenFailed'))
+    }
+  }, [showToast])
+
+  /** 在独立窗口/当前窗口进入演示（屏幕已选好；null = 当前窗口内全屏覆盖） */
+  const beginPresentation = useCallback((screen: PresentationScreen | null) => {
     const tab = useEditorStore.getState().currentTab()
     if (!tab) return
-    // 从工具栏「演示」进入：永远从第一页开始（清掉上次跳页残留）
+    // 上次讲了一半（主动 Esc / 全屏被打断 / 切到别的窗口后关掉）：先问一句要不要接着讲。
+    // 直接从头开始会毁掉刚建立的课堂节奏，也不能默认续播——老师可能就是想重讲。
+    const key = presentationProgressKey(tab)
+    const saved = loadPresentationProgress(key)
+    if (key && saved) {
+      // 文档可能被改过（增删页）：按当前页数夹取，别提示一个已经不存在 / 越界的页码
+      const total = parseDeck(tab.content, tab.name).slides.length
+      const progress = clampPresentationProgress(saved, total)
+      if (hasResumableProgress(progress)) {
+        setSlideJump(undefined)
+        setResumePresentation({
+          key,
+          index: progress.index,
+          fragment: progress.fragment,
+          total: progress.total,
+          screen,
+        })
+        return
+      }
+    }
+    if (screen) {
+      void openPresentationOn(tab, screen, key, 0, 0)
+      return
+    }
+    // 没有可续播的进度：从工具栏「演示」进入，永远从第一页开始（清掉上次跳页残留）
     setSlideshowStart(undefined)
+    setSlideshowFragStart(0)
     setSlideJump(undefined)
+    // 先发起全屏再挂覆盖层：窗口放大与演示层渲染并行，避免「先显示演示、停顿、再放大」。
+    // 重复调用是幂等的（快照幂等；macOS 简易全屏 / HTML5 全屏都已处于目标态时直接返回）。
+    void enterFullscreen()
     setIsSlideshow(true)
+  }, [openPresentationOn])
+
+  // 进入演示模式：多屏时先选屏幕，单屏直接在当前窗口全屏
+  const startSlideshow = useCallback(async () => {
+    if (!useEditorStore.getState().currentTab()) return
+    // 已经有独立演示窗口：不重复创建，也不抢焦点（用户可能正在主窗口工作）
+    if (await isPresentationWindowOpen()) {
+      showToast(translate(getCurrentLang(), 'slideshow.screenAlreadyOpen'))
+      return
+    }
+    const screens = await listPresentationScreens()
+    if (screens.length > 1) {
+      setScreenPicker({ screens, selectedId: pickDefaultScreenId(screens) })
+      return
+    }
+    beginPresentation(null)
+  }, [beginPresentation, showToast])
+
+  /** 屏幕选择确认：当前屏 → 应用内全屏；其他屏 → 独立演示窗口 */
+  const confirmScreenChoice = useCallback(() => {
+    const picker = screenPicker
+    if (!picker) return
+    const chosen = picker.screens.find((s) => s.id === picker.selectedId) ?? null
+    setScreenPicker(null)
+    beginPresentation(chosen && !chosen.isCurrent ? chosen : null)
+  }, [screenPicker, beginPresentation])
+
+  /** 用户选好「继续上次 / 从头开始」后真正进入演示 */
+  const resumePresentationInto = useCallback((fromStart: boolean) => {
+    const pending = resumePresentation
+    if (!pending) return
+    if (fromStart) clearPresentationProgress(pending.key)
+    const index = fromStart ? 0 : pending.index
+    const fragment = fromStart ? 0 : pending.fragment
+    setResumePresentation(null)
+    if (pending.screen) {
+      const tab = useEditorStore.getState().currentTab()
+      if (tab) void openPresentationOn(tab, pending.screen, pending.key, index, fragment)
+      return
+    }
+    setSlideshowStart(index)
+    setSlideshowFragStart(fragment)
+    setSlideJump(undefined)
+    void enterFullscreen()
+    setIsSlideshow(true)
+  }, [resumePresentation, openPresentationOn])
+
+  /** 演示进度上报：每次翻页 / 展开片段记一条，退出或被中断后下次可续播 */
+  const handleSlideshowProgress = useCallback((progress: { index: number; fragment: number; total: number }) => {
+    if (progress.total <= 0) return
+    const tab = useEditorStore.getState().currentTab()
+    const key = presentationProgressKey(tab)
+    if (!key) return
+    savePresentationProgress(key, { ...progress, updatedAt: Date.now() })
   }, [])
 
   // 进入阅读模式（全屏、双页对开、真实分页）
@@ -1858,7 +2119,9 @@ function App() {
   /** 从指定页启动演示（PPTX 弹窗的「先看演示效果」/ 告警页码跳转） */
   const presentFromSlide = useCallback((index: number) => {
     setSlideshowStart(Math.max(0, index))
+    setSlideshowFragStart(0)
     setSlideJump(undefined)
+    void enterFullscreen()
     setIsSlideshow(true)
   }, [])
 
@@ -1888,10 +2151,58 @@ function App() {
   //   · 正文 innerHTML（图片在预览里已转 data URL）
   //   · 正文元素的**内联样式**（预览字体 / 字号 / 行高 / 正文列宽 —— innerHTML 带不走）
   //   · `<html>` 的内联样式（设置面板写入的 CSS 变量，漏搬就会退回主题默认字体字号）
-  const buildExportHtml = useCallback((opts?: { print?: boolean; bodyHtml?: string }): string => {
+  const buildExportHtml = useCallback(async (opts?: { print?: boolean; bodyHtml?: string }): Promise<string> => {
     const themeCss = document.getElementById('yizimarkdown-theme-css')?.textContent || ''
     const userCss = document.getElementById('yizimarkdown-user-css')?.textContent || ''
     const contentEl = document.querySelector<HTMLElement>('.editor-content')
+    const tab = useEditorStore.getState().currentTab()
+    const docTitle = tab ? (deriveDocumentTitle(tab.content) || tab.name.replace(/\.\w+$/, '')) : ''
+    const description = (contentEl?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 140)
+
+    // Mermaid 的 SVG 颜色是渲染时烘进去的：导出 HTML 的明暗按钮不能只切 CSS，
+    // 否则暗色下会保留亮色图的浅底/浅字。这里同时渲染亮色 + 暗色两版，
+    // 由导出页 CSS 根据 .dark 切换；PDF 固定用亮色版，避免白纸上的深色图。
+    const prepareMermaidForExport = async (html: string, print: boolean): Promise<string> => {
+      if (!html.includes('mermaid')) return html
+      const host = document.createElement('div')
+      host.innerHTML = html
+      const blocks = Array.from(host.querySelectorAll<HTMLElement>('.mermaid'))
+      if (!blocks.length) return html
+
+      const paletteEl = contentEl || document.body
+      const root = document.documentElement
+      const body = document.body
+      const rootDark = root.classList.contains('dark')
+      const bodyDark = body.classList.contains('dark')
+      const readPalette = () => readThemePalette(paletteEl)
+
+      root.classList.remove('dark')
+      body.classList.remove('dark')
+      const lightPalette = readPalette()
+      root.classList.add('dark')
+      body.classList.add('dark')
+      const darkPalette = readPalette()
+      root.classList.toggle('dark', rootDark)
+      body.classList.toggle('dark', bodyDark)
+
+      for (const el of blocks) {
+        const code = el.getAttribute('data-source') || ''
+        if (!code.trim()) continue
+        if (print) {
+          const svg = await renderMermaidSvgForHtml(code, lightPalette)
+          if (svg) el.innerHTML = svg
+          continue
+        }
+        const [lightSvg, darkSvg] = await Promise.all([
+          renderMermaidSvgForHtml(code, lightPalette),
+          renderMermaidSvgForHtml(code, darkPalette),
+        ])
+        if (lightSvg && darkSvg) {
+          el.innerHTML = `<div class="mermaid-pair"><div class="mermaid-light">${lightSvg}</div><div class="mermaid-dark">${darkSvg}</div></div>`
+        }
+      }
+      return host.innerHTML
+    }
 
     // 大纲：直接从**渲染后的标题元素**取 —— 与正文同源，锚点 id 必然一致，
     // 不必再跑一遍 Markdown（也就不会出现"大纲与正文对不上"）。
@@ -1902,12 +2213,25 @@ function App() {
         .filter((it) => it.id && it.text)
       : []
 
+    const rawBodyHtml = (opts?.bodyHtml ?? contentEl?.innerHTML) || ''
+    const bodyHtml = await prepareMermaidForExport(rawBodyHtml, !!opts?.print)
+
     return buildExportDocumentHtml({
-      css: { base: globalsCss, math: katexCss, theme: themeCss, user: userCss, outline: exportTocCss },
-      bodyHtml: sanitizeExportedPreviewHtml((opts?.bodyHtml ?? contentEl?.innerHTML) || ''),
+      css: {
+        base: globalsCss,
+        math: katexCss,
+        theme: themeCss,
+        user: userCss,
+        outline: exportTocCss,
+        reader: exportReaderCss,
+      },
+      bodyHtml: sanitizeExportedPreviewHtml(bodyHtml),
       bodyClass: contentEl?.className || `editor-content prose prose-lg max-w-none theme-${currentTheme}`,
       bodyStyle: contentEl?.getAttribute('style') || '',
       rootStyle: document.documentElement.getAttribute('style') || '',
+      title: docTitle || 'YiziMarkdown',
+      description,
+      lang: document.documentElement.lang || getCurrentLang() || 'zh-CN',
       theme: currentTheme,
       isDark,
       outline: opts?.print ? undefined : { title: t('sidebar.outline'), items: outlineItems },
@@ -2149,13 +2473,13 @@ function App() {
         }
         await invokeTauriOrThrow('export_pdf', {
           path: savedPath,
-          html: buildExportHtml({ print: true, bodyHtml }),
+          html: await buildExportHtml({ print: true, bodyHtml }),
         })
       } else {
         let output = ''
         if (format === 'html') {
           // 完整独立 HTML：内联主题/用户/KaTeX 样式，与预览显示一致
-          output = buildExportHtml()
+          output = await buildExportHtml()
         } else if (format === 'md') {
           output = tab.content
         } else {
@@ -2349,8 +2673,13 @@ function App() {
           <span className="zen-anchor-ripple" aria-hidden="true" />
         </button>
       )}
-      {/* 禅模式自绘滚动条：不占布局、鼠标动才显形（原生 overlay 滚动条做不到这点） */}
-      <ZenScrollIndicator active={zenScrollVisible} suppressed={zenTransitioning} />
+      {/* 禅模式自绘滚动条：不占布局、鼠标动才显形（原生 overlay 滚动条做不到这点）。
+          右侧 AI 面板被消隐时仍占布局，细条要贴窗口右缘，否则会悬在屏幕中间。 */}
+      <ZenScrollIndicator
+        active={zenScrollVisible}
+        suppressed={zenTransitioning}
+        stickRight={zenMode && aiPanelOpen && zenAwake !== 'right'}
+      />
 
       <Toolbar 
         onNew={handleNewFile}
@@ -2374,6 +2703,7 @@ function App() {
         onPresent={startSlideshow}
         onRead={startReader}
         onAIChat={() => updateSettings({ aiPanelOpen: !aiPanelOpen })}
+        onAIWrite={() => editorRef.current?.openAIWrite()}
         isDark={isDark}
         onUndo={() => editorRef.current?.undo()}
         onRedo={() => editorRef.current?.redo()}
@@ -2444,20 +2774,25 @@ function App() {
               onCursorChange={(pos) => setCursorPosition({ line: pos.line, column: pos.column })}
               onToast={showToast}
               themeRevision={themeCssRevision}
+              suppressSelectionToolbar={overlayOpen}
             />
           )}
         </div>
 
         {/* AI 侧边聊天面板（v0.2.0）：与左侧文件/大纲对称的右侧面板 */}
-        <AIChatPanel
-          open={aiPanelOpen}
-          onClose={() => updateSettings({ aiPanelOpen: false })}
-          docContent={tab?.content || ''}
-          docName={tab?.name || ''}
-          onInsert={handleAIInsert}
-          onNewDoc={handleAINewDoc}
-          onManageSkills={() => { setSettingsDefaultTab('skills'); setIsSettingsOpen(true) }}
-        />
+        {aiPanelMounted && (
+          <Suspense fallback={null}>
+            <AIChatPanel
+              open={aiPanelOpen}
+              onClose={() => updateSettings({ aiPanelOpen: false })}
+              docContent={tab?.content || ''}
+              docName={tab?.name || ''}
+              onInsert={handleAIInsert}
+              onNewDoc={handleAINewDoc}
+              onManageSkills={() => { setSettingsDefaultTab('skills'); setIsSettingsOpen(true) }}
+            />
+          </Suspense>
+        )}
       </div>
       
       <StatusBar 
@@ -2474,11 +2809,15 @@ function App() {
         updateVersion={updateAvailableVersion}
       />
       
-      <SettingsModal 
-        isOpen={isSettingsOpen} 
-        onClose={() => setIsSettingsOpen(false)}
-        defaultTab={settingsDefaultTab as any}
-      />
+      {settingsMounted && (
+        <Suspense fallback={null}>
+          <SettingsModal
+            isOpen={isSettingsOpen}
+            onClose={() => setIsSettingsOpen(false)}
+            defaultTab={settingsDefaultTab as any}
+          />
+        </Suspense>
+      )}
 
       {/* 远程冲突：绝不静默覆盖，交由用户决策 */}
       <Dialog
@@ -2497,6 +2836,92 @@ function App() {
           </button>
           <button onClick={handleConflictReload} className="settings-btn-secondary">
             {t('cloud.conflictReload')}
+          </button>
+        </div>
+      </Dialog>
+
+      {/* 继续上次演示：退出演示 / 切窗口被打断后再进来，不必从封面重讲 */}
+      <Dialog
+        open={resumePresentation !== null}
+        onClose={() => setResumePresentation(null)}
+        title={t('slideshow.resumeTitle')}
+        width={380}
+      >
+        <p className="text-[0.8125rem] text-[var(--editor-text)] mb-3">
+          {t('slideshow.resumeBody', {
+            index: (resumePresentation?.index ?? 0) + 1,
+            total: resumePresentation?.total ?? 0,
+          })}
+        </p>
+        <div className="flex justify-end gap-2">
+          {/* 左：从头开始（次要）；右：继续演示（主操作，默认聚焦，回车即继续） */}
+          <button onClick={() => resumePresentationInto(true)} className="settings-btn-secondary">
+            {t('slideshow.resumeRestart')}
+          </button>
+          <button
+            autoFocus
+            onClick={() => resumePresentationInto(false)}
+            className="settings-btn-primary"
+          >
+            {t('slideshow.resumeContinue')}
+          </button>
+        </div>
+      </Dialog>
+
+      {/* 多屏演示：选择在哪块屏幕全屏播放（主窗口保持可用） */}
+      <Dialog
+        open={screenPicker !== null}
+        onClose={() => setScreenPicker(null)}
+        title={t('slideshow.screenTitle')}
+        width={420}
+      >
+        <p className="text-[0.8125rem] text-[var(--editor-text)] mb-3">
+          {t('slideshow.screenHint')}
+        </p>
+        <div className="flex flex-col gap-2 mb-3">
+          {screenPicker?.screens.map((screen, i) => {
+            const selected = screenPicker.selectedId === screen.id
+            return (
+              <button
+                key={screen.id}
+                onClick={() => setScreenPicker((prev) => prev ? { ...prev, selectedId: screen.id } : prev)}
+                className="flex items-center justify-between gap-3 px-3 py-2 rounded text-[0.8125rem] text-left"
+                style={{
+                  color: 'var(--editor-text)',
+                  border: `1px solid ${selected ? 'var(--editor-accent)' : 'var(--editor-border)'}`,
+                  background: selected ? 'var(--editor-hover)' : 'transparent',
+                }}
+              >
+                <span className="flex items-center gap-2">
+                  <span
+                    aria-hidden
+                    className="inline-block rounded-full"
+                    style={{
+                      width: 8,
+                      height: 8,
+                      background: selected ? 'var(--editor-accent)' : 'var(--editor-border)',
+                    }}
+                  />
+                  <span>{t('slideshow.screenLabel', { n: i + 1 })}</span>
+                  <span className="text-[0.6875rem] text-[var(--sidebar-text)]">
+                    {screen.width}×{screen.height}
+                  </span>
+                </span>
+                {screen.isCurrent && (
+                  <span className="text-[0.6875rem] text-[var(--sidebar-text)] shrink-0">
+                    {t('slideshow.screenCurrent')}
+                  </span>
+                )}
+              </button>
+            )
+          })}
+        </div>
+        <div className="flex justify-end gap-2">
+          <button onClick={() => setScreenPicker(null)} className="settings-btn-secondary">
+            {t('slideshow.screenCancel')}
+          </button>
+          <button autoFocus onClick={confirmScreenChoice} className="settings-btn-primary">
+            {t('slideshow.screenStart')}
           </button>
         </div>
       </Dialog>
@@ -2528,12 +2953,14 @@ function App() {
                       bytes: remoteVersion.comparison.localBytes,
                       lines: remoteVersion.comparison.localLines,
                       hash: remoteVersion.comparison.localHash,
+                      savedAt: remoteVersion.comparison.localSavedAt,
                     },
                     {
                       label: t('cloud.versionCloudLabel'),
                       bytes: remoteVersion.comparison.remoteBytes,
                       lines: remoteVersion.comparison.remoteLines,
                       hash: remoteVersion.comparison.remoteHash,
+                      savedAt: remoteVersion.comparison.remoteSavedAt,
                     },
                   ] as const).map((side) => (
                     <div
@@ -2549,6 +2976,10 @@ function App() {
                       <div className="flex justify-between gap-2">
                         <span>{t('cloud.versionLines')}</span>
                         <span className="tabular-nums">{side.lines}</span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span>{t('cloud.versionSavedAt')}</span>
+                        <span className="tabular-nums">{formatSavedAt(side.savedAt) || '—'}</span>
                       </div>
                       <div className="mt-1 break-all">
                         {t('cloud.versionHash', { hash: side.hash.slice(0, 16) })}
@@ -2662,23 +3093,27 @@ function App() {
       </Dialog>
 
       {/* 另存到云端：目录浏览器式选点（面包屑导航 + 文件夹列表 + 文件名输入） */}
-      <CloudSaveDialog
-        open={cloudSave !== null}
-        initialPath={cloudSave?.path ?? '/'}
-        busy={cloudSaveBusy}
-        error={cloudSaveError}
-        onClose={() => setCloudSave(null)}
-        onConfirm={(fullPath) => { void runCloudSave(fullPath) }}
-      />
+      {cloudSave && (
+        <Suspense fallback={null}>
+          <CloudSaveDialog
+            open
+            initialPath={cloudSave.path}
+            busy={cloudSaveBusy}
+            error={cloudSaveError}
+            onClose={() => setCloudSave(null)}
+            onConfirm={(fullPath) => { void runCloudSave(fullPath) }}
+          />
+        </Suspense>
+      )}
       
 
       
       {/* 快捷键大全面板 */}
       {showShortcutsPanel && (
         <>
-          <div className="fixed inset-0 z-[9000]" onClick={() => setShowShortcutsPanel(false)} />
+          <div className="fixed inset-0 z-[2147483647]" onClick={() => setShowShortcutsPanel(false)} />
           <div 
-            className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-[9001]
+            className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-[2147483647]
               w-[720px] max-h-[80vh] overflow-y-auto rounded-2xl shadow-2xl border border-[var(--editor-border)]
               bg-[var(--editor-bg)] text-[var(--editor-text)] px-8 py-6"
             onClick={(e) => e.stopPropagation()}
@@ -2716,56 +3151,72 @@ function App() {
 
       {/* 演示模式：应用内全屏覆盖层 */}
       {isSlideshow && (
-        <Slideshow
-          content={tab?.content || ''}
-          title={tab?.name || ''}
-          enabledPlugins={enabledPlugins}
-          pluginConfigs={pluginConfigs}
-          currentTheme={currentTheme}
-          isDark={isDark}
-          initialSlide={slideshowStart}
-          jumpRequest={slideJump}
-          interactionSuspended={pptxDialog !== null}
-          onExportPptx={openPptxFromSlideshow}
-          onExit={() => {
-            setIsSlideshow(false)
-            setSlideshowStart(undefined)
-            setSlideJump(undefined)
-            setPptxDialog(null)
-          }}
-        />
+        <Suspense fallback={fullScreenFallback}>
+          <Slideshow
+            content={tab?.content || ''}
+            title={tab?.name || ''}
+            enabledPlugins={enabledPlugins}
+            pluginConfigs={pluginConfigs}
+            currentTheme={currentTheme}
+            isDark={isDark}
+            initialSlide={slideshowStart}
+            initialFragment={slideshowFragStart}
+            onProgress={handleSlideshowProgress}
+            jumpRequest={slideJump}
+            interactionSuspended={pptxDialog !== null}
+            onExportPptx={openPptxFromSlideshow}
+            onExit={() => {
+              setIsSlideshow(false)
+              setSlideshowStart(undefined)
+              setSlideshowFragStart(0)
+              setSlideJump(undefined)
+              setPptxDialog(null)
+            }}
+          />
+        </Suspense>
       )}
 
       {/* 阅读模式：全屏、双页对开、分页阅读（Markdown 或 EPUB） */}
       {isReader && (epubSession || tab) && (
-        <Reader
-          key={epubSession ? `epub:${epubSession.filePath || epubSession.title}` : tab?.id}
-          content={tab?.content || ''}
-          title={epubSession?.title || tab?.name || ''}
-          filePath={epubSession?.filePath ?? tab?.filePath}
-          book={epubSession?.book}
-          windowMode={epubSession ? 'maximized' : 'fullscreen'}
-          enabledPlugins={enabledPlugins}
-          pluginConfigs={pluginConfigs}
-          onExit={handleReaderExit}
-        />
+        <Suspense fallback={fullScreenFallback}>
+          <Reader
+            key={epubSession ? `epub:${epubSession.filePath || epubSession.title}` : tab?.id}
+            content={tab?.content || ''}
+            title={epubSession?.title || tab?.name || ''}
+            filePath={epubSession?.filePath ?? tab?.filePath}
+            book={epubSession?.book}
+            windowMode={epubSession ? 'maximized' : 'fullscreen'}
+            enabledPlugins={enabledPlugins}
+            pluginConfigs={pluginConfigs}
+            onExit={handleReaderExit}
+          />
+        </Suspense>
       )}
 
       {/* 导出 DOCX：先选主题色 / 字号行距，再走保存对话框 */}
-      <DocxExportDialog
-        open={docxDialogOpen}
-        onClose={() => setDocxDialogOpen(false)}
-        onExport={(options) => { handleExport('docx', options) }}
-      />
+      {docxDialogOpen && (
+        <Suspense fallback={null}>
+          <DocxExportDialog
+            open
+            onClose={() => setDocxDialogOpen(false)}
+            onExport={(options) => { handleExport('docx', options) }}
+          />
+        </Suspense>
+      )}
 
       {/* 保存对话框型导出（DOCX / PDF / HTML / Markdown / TXT）的完成弹窗 */}
-      <ExportResultDialog path={exportResultPath} onClose={() => setExportResultPath(null)} />
+      {exportResultPath !== null && (
+        <Suspense fallback={null}>
+          <ExportResultDialog path={exportResultPath} onClose={() => setExportResultPath(null)} />
+        </Suspense>
+      )}
 
       {/* 导出 PPTX：工具栏 / 演示 HUD 共用同一个弹窗（弹窗内部先选路径再生成） */}
       {pptxDialog && tab && (
-        <PptxExportDialog
-          open
-          onClose={() => setPptxDialog(null)}
+        <Suspense fallback={null}>
+          <PptxExportDialog
+            open
+            onClose={() => setPptxDialog(null)}
           source={{
             content: tab.content,
             // 标题走与 DOCX 导出同一套推导（元信息 title → 第一个标题行），
@@ -2792,7 +3243,8 @@ function App() {
             if (isSlideshow) jumpToSlide(index)
             else presentFromSlide(index)
           }}
-        />
+          />
+        </Suspense>
       )}
 
       {/* 插件导出（EPUB 等）：控制面板 → 保存路径 → 插件打包 */}
@@ -2800,14 +3252,16 @@ function App() {
         const pluginSource = buildPluginExportSource(tab)
         if (!pluginSource) return null
         return (
-          <PluginExportDialog
-            open
-            pluginId={pluginExportDialog.pluginId}
-            format={pluginExportDialog.format}
-            source={pluginSource}
-            defaultFileName={`${deriveExportBaseName({ content: tab.content, filePath: tab.filePath, fallback: 'document' })}.${pluginExportDialog.format}`}
-            onClose={() => setPluginExportDialog(null)}
-          />
+          <Suspense fallback={null}>
+            <PluginExportDialog
+              open
+              pluginId={pluginExportDialog.pluginId}
+              format={pluginExportDialog.format}
+              source={pluginSource}
+              defaultFileName={`${deriveExportBaseName({ content: tab.content, filePath: tab.filePath, fallback: 'document' })}.${pluginExportDialog.format}`}
+              onClose={() => setPluginExportDialog(null)}
+            />
+          </Suspense>
         )
       })()}
 
@@ -2822,39 +3276,51 @@ function App() {
 function ShortcutsPanel() {
   const { t } = useI18n()
   const map = getKeybindingsMap()
+  // 文档内 AI 创作键不走 keybindings 体系（双击 Ctrl 是特殊手势），单独一行显示当前设置
+  const inlineAIShortcut = useSettingsStore((s) => s.inlineAIShortcut)
   const categories = [...new Set(SHORTCUT_ACTIONS.map(a => a.categoryKey))]
+
+  const Row = ({ kbd, label }: { kbd: string; label: string }) => (
+    <div
+      className="flex items-center gap-2.5 px-3 py-2 rounded-lg border cursor-default select-none"
+      style={{
+        borderColor: 'var(--editor-border)',
+        background: 'var(--editor-surface)',
+        transition: 'background 0.15s'
+      }}
+      onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.background = 'var(--editor-hover)' }}
+      onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.background = 'var(--editor-surface)' }}
+    >
+      <kbd
+        className="text-[0.6875rem] font-mono font-medium px-2 py-0.5 rounded shrink-0"
+        style={{
+          color: 'var(--editor-text)',
+          background: 'var(--editor-bg)',
+          border: '1px solid var(--editor-border)'
+        }}
+      >{kbd}</kbd>
+      <span className="text-[0.8125rem] truncate" style={{ color: 'var(--editor-text)' }}>{label}</span>
+    </div>
+  )
+
   return (
     <div className="mt-4 space-y-5">
       {categories.map(cat => (
         <div key={cat}>
           <h3 className="text-[0.6875rem] font-semibold uppercase tracking-widest mb-2.5" style={{ color: 'var(--editor-accent)' }}>{t(cat)}</h3>
           <div className="grid grid-cols-3 gap-2">
-            {SHORTCUT_ACTIONS.filter(a => a.categoryKey === cat && a.defaultKey).map(action => {
-              const key = formatKey(map[action.id] || action.defaultKey)
-              return (
-                <div
-                  key={action.id}
-                  className="flex items-center gap-2.5 px-3 py-2 rounded-lg border cursor-default select-none"
-                  style={{
-                    borderColor: 'var(--editor-border)',
-                    background: 'var(--editor-surface)',
-                    transition: 'background 0.15s'
-                  }}
-                  onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.background = 'var(--editor-hover)' }}
-                  onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.background = 'var(--editor-surface)' }}
-                >
-                  <kbd
-                    className="text-[0.6875rem] font-mono font-medium px-2 py-0.5 rounded shrink-0"
-                    style={{
-                      color: 'var(--editor-text)',
-                      background: 'var(--editor-bg)',
-                      border: '1px solid var(--editor-border)'
-                    }}
-                  >{key}</kbd>
-                  <span className="text-[0.8125rem] truncate" style={{ color: 'var(--editor-text)' }}>{t(action.labelKey)}</span>
-                </div>
-              )
-            })}
+            {/* 无默认键的条目：用户在设置里绑过才显示 */}
+            {SHORTCUT_ACTIONS
+              .filter(a => a.categoryKey === cat && (map[a.id] || a.defaultKey))
+              .map(action => (
+                <Row key={action.id} kbd={formatKey(map[action.id] || action.defaultKey)} label={t(action.labelKey)} />
+              ))}
+            {cat === 'shortcuts.view' && inlineAIShortcut !== 'off' && (
+              <Row
+                kbd={t('settings.inlineAIShortcutDoubleCtrl')}
+                label={t('settings.inlineAIShortcut')}
+              />
+            )}
           </div>
         </div>
       ))}

@@ -63,6 +63,9 @@
   will-change: transform;
 }
 
+/* 动画落定 / 跳页时直接换页，不能再触发 .reader-book 的位移过渡（否则会二次滑动） */
+.reader-book.is-instant { transition: none; }
+
 .reader-page {
   position: relative;
   flex: none;
@@ -886,136 +889,7 @@
 
 
 
-/* ---------------------------- 3D 翻页（弯折书叶） ---------------------------- */
-
-.reader-book.is-instant { transition: none; }
-
-.reader-flip {
-  position: absolute;
-  inset: 0;
-  z-index: 5;
-  perspective: 4200px;
-  perspective-origin: 50% 50%;
-  pointer-events: none;
-}
-
-/* 垫在下面的页必须是实底，否则会透出底下的书页造成重影 */
-.reader-flip-under {
-  position: absolute;
-  top: 0;
-  height: 100%;
-  width: var(--reader-page-w);
-  overflow: hidden;
-  background: var(--reader-paper);
-}
-.reader-flip-under-left { left: 0; }
-.reader-flip-under-right { left: var(--reader-page-w); }
-.reader-flip.is-single .reader-flip-under-left { width: var(--reader-page-w); }
-
-.reader-flip-cast { position: absolute; inset: 0; opacity: 0; }
-
-/* 书叶：由若干竖条拼成，逐帧由 JS 计算每条的角度和位置 */
-.reader-leaf {
-  position: absolute;
-  inset: 0;
-  transform-style: preserve-3d;
-  transform-origin: 50% 100%;
-  --leaf-flat: 0;
-  --leaf-rise: 0;
-}
-
-.reader-leaf-strip {
-  position: absolute;
-  top: 0;
-  left: 0;
-  height: 100%;
-  transform-origin: left center;
-  transform-style: preserve-3d;
-  will-change: transform;
-}
-
-/* 每条带的正面 / 反面（同一张纸的两面，背面内容偏移到对应切片） */
-.reader-leaf-face {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-  background: var(--reader-paper);
-  backface-visibility: hidden;
-  -webkit-backface-visibility: hidden;
-}
-.reader-leaf-back { transform: rotateY(180deg); }
-
-.reader-leaf-slice {
-  position: absolute;
-  top: 0;
-  height: 100%;
-}
-
-/* 受光：两片全页宽的渐变（不是每条带各给一个实色），纸面不会被切成竖条 */
-.reader-leaf-tone {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
-.reader-leaf-tone-flat {
-  background: rgba(10, 12, 18, 0.96);
-  opacity: var(--leaf-flat);
-}
-.reader-leaf-tone-edge {
-  background: linear-gradient(to right, rgba(10, 12, 18, 0.9), rgba(10, 12, 18, 0.28) 32%, rgba(10, 12, 18, 0) 64%);
-  opacity: var(--leaf-rise);
-}
-
-/* 下面那页被书叶盖住 / 让开时的落影 */
-.reader-flip-next .reader-flip-under-left .reader-flip-cast {
-  background: linear-gradient(to left, rgba(0, 0, 0, 0.3), rgba(0, 0, 0, 0.06) 45%, transparent 75%);
-  animation: reader-flip-cast-in 0.62s ease-in forwards;
-}
-.reader-flip-next .reader-flip-under-right .reader-flip-cast {
-  background: linear-gradient(to right, rgba(0, 0, 0, 0.28), rgba(0, 0, 0, 0.05) 45%, transparent 75%);
-  animation: reader-flip-cast-out 0.62s ease-out forwards;
-}
-.reader-flip-prev .reader-flip-under-left .reader-flip-cast {
-  background: linear-gradient(to left, rgba(0, 0, 0, 0.3), rgba(0, 0, 0, 0.06) 45%, transparent 75%);
-  animation: reader-flip-cast-out 0.62s ease-out forwards;
-}
-.reader-flip-prev .reader-flip-under-right .reader-flip-cast {
-  background: linear-gradient(to right, rgba(0, 0, 0, 0.28), rgba(0, 0, 0, 0.05) 45%, transparent 75%);
-  animation: reader-flip-cast-in 0.62s ease-in forwards;
-}
-
-@keyframes reader-flip-cast-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-@keyframes reader-flip-cast-out {
-  from { opacity: 1; }
-  to { opacity: 0; }
-}
-
-/* 起手 cue：右下角折起的一小片纸，画在书叶的切片里，跟着那条纸一起翻 */
-.reader-dogear {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  z-index: 3;
-  opacity: 0;
-  pointer-events: none;
-  background: var(--reader-paper);
-  filter: drop-shadow(-5px -5px 12px rgba(0, 0, 0, 0.22));
-  will-change: width, height, clip-path;
-}
-.reader-dogear::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(135deg, rgba(126, 138, 158, 0.08), rgba(0, 0, 0, 0.16));
-}
-.reader-leaf.is-prev .reader-dogear {
-  right: auto;
-  left: 0;
-  filter: drop-shadow(5px -5px 12px rgba(0, 0, 0, 0.22));
-}
+/* 3D 书卷翻页动画已下线（三端观感都差），样式一并移除。 */
 
 /* ---------------------------- 非 3D 翻页动画 ---------------------------- */
 /* 水平滑动 / 淡入淡出 / 轻微缩放（Reader.tsx 的 motion 叠层）。
@@ -1078,4 +952,71 @@
 @keyframes reader-motion-zoom-in {
   from { opacity: 0; transform: scale(1.05); }
   to { opacity: 1; transform: none; }
+}
+
+/* ---- 旧引擎兼容：不支持 color-mix() 时的兜底（macOS 12 WKWebView 实测 WebKit 15.6）----
+   ⚠️ 只能整块写在 `@supports not` 里：color-mix() 里带 var() 属于「计算后无效」，
+   按 CSS 变量规范会把该属性重置为初始值（透明 / 无边框），
+   「先一条 rgba、再一条 color-mix」的层叠兜底不成立。
+   覆盖的是浮层/菜单的**底板与边框**：失效后阅读器菜单、页码胶囊、HUD 会变成透明，
+   文字直接叠在正文上。阅读器是独立窗口，配色全部走 --reader-* 变量，
+   所以这里统一退回对应变量的实心值，只有「淡色底」用固定 rgba。 */
+@supports not (color: color-mix(in srgb, red 10%, blue)) {
+  /* 淡色/文字色都换成主题派生的 --compat-*：由 themeColorMix.ts 按当前主题的
+     --editor-accent / --editor-text 算出（阅读器继承应用主题变量），拿不到时退回默认值。 */
+  .yizi-reader { --reader-muted: var(--compat-text-55, rgba(128, 128, 128, 0.92)); }
+
+  /* 外层画框与外框控件：半透明底退成实心底 */
+  .reader-frame,
+  .reader-window-controls,
+  .reader-exit-btn { background: var(--reader-bg); }
+
+  /* 玻璃底板：页码胶囊 / HUD / 脚注返回 / 跳转按钮 —— 透明会让文字压正文 */
+  .reader-page-pill,
+  .reader-hud,
+  .reader-backref { background: var(--reader-paper); }
+  .reader-page-pill,
+  .reader-hud,
+  .reader-menu,
+  .reader-backref,
+  .reader-stepper button,
+  .reader-jump,
+  .reader-jump input { border-color: var(--reader-border); }
+
+  .reader-menu-sep { background: var(--reader-border); }
+  .reader-drawer-head { border-bottom-color: var(--reader-border); }
+  .reader-drawer-foot { border-top-color: var(--reader-border); }
+
+  /* 正文里的代码块 / 引用块 / 表头 —— 表头底色原本是「强调色 8%」，必须跟随主题 */
+  .reader-content pre {
+    border-color: var(--reader-border);
+    background: var(--compat-text-7, rgba(128, 128, 128, 0.07));
+  }
+  .reader-content code { background: var(--compat-text-10, rgba(128, 128, 128, 0.10)); }
+  .reader-content blockquote { background: var(--compat-accent-7, rgba(74, 158, 255, 0.07)); }
+  .reader-content th { background: var(--compat-accent-8, rgba(74, 158, 255, 0.08)); }
+  .reader-content a { text-decoration-color: var(--reader-text); }
+  .reader-page[data-side='right'] { border-left-color: var(--reader-border); }
+
+  /* 悬停反馈 */
+  .reader-icon-btn:hover,
+  .reader-menu button:hover,
+  .reader-exit-btn:hover { background: var(--compat-text-8, rgba(128, 128, 128, 0.08)); }
+  .reader-toc-item:hover { background: var(--compat-text-7, rgba(128, 128, 128, 0.07)); }
+  .reader-toc-item.is-current { background: var(--compat-accent-14, rgba(74, 158, 255, 0.14)); }
+
+  /* 强调色状态与进度条 */
+  .reader-segmented button.is-active { background: var(--compat-accent-12, rgba(74, 158, 255, 0.12)); }
+  .reader-progress-bar { background: var(--compat-text-12, rgba(128, 128, 128, 0.15)); }
+  .reader-progress-bar span { background: var(--reader-accent); }
+
+  /* 装饰细线 / 封面阴影：混色失效会整条消失 */
+  .reader-cover-art img { box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22); }
+  .reader-cover-rule { background: var(--compat-text-35, rgba(128, 128, 128, 0.35)); }
+  .reader-title-page-rule { background: var(--compat-text-30, rgba(128, 128, 128, 0.30)); }
+  .reader-toc-line-dots { border-bottom: 1px dotted var(--compat-text-30, rgba(128, 128, 128, 0.35)); }
+  .reader-jump-btn {
+    border-color: var(--reader-border);
+    background: var(--compat-text-6, rgba(128, 128, 128, 0.06));
+  }
 }

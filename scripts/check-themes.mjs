@@ -6,7 +6,7 @@
  * slideshow.css 消费它，于是「标题色」这个旋钮长期是死的）。
  * 这个脚本把这类问题从"靠肉眼发现"变成"构建时失败"。
  *
- * 八项检查：
+ * 检查项：
  *   1) 变量白名单 —— var(--x) 里的 x 必须真的存在（拼写错误）  【默认失败】
  *   2) 亮/暗一致性 —— 同一变量应同时定义在亮色与暗色块          【告警】
  *   3) 死声明     —— 主题定义了但全仓无人消费的变量              【告警】
@@ -15,6 +15,9 @@
  *   6) 双目录漂移 —— src/assets/themes/ 与 src-tauri/themes/ 不一致【告警】
  *   7) 标题六阶   —— 每个主题必须声明 --editor-h1..h6 且具备 H4-H6 规则【默认失败】
  *   8) 标题对比度 —— H1-H4 ≥ 3:1，H5-H6 ≥ 4.5:1                【默认失败】
+ *  13) 纹路几何   —— 渐变纹路必须给显式整数 background-size      【失败/告警】
+ *       · auto：WebKit 会先栅格化再拉伸 ⇒ Linux 上斜纹变粗且不匀，Windows 正常
+ *       · 小数 tile：Chromium 会重采样 ⇒ Windows 上发糊
  *
  * 用法：node scripts/check-themes.mjs [--strict] [--quiet]
  *   --strict 把告警也视为失败（用于发布前自查；默认只让真 bug 失败）
@@ -43,20 +46,19 @@ const JS_INJECTED = new Map([
   ['--cursor-text', 'themeCursor.ts'],
   ['--preview-font-size', 'App.tsx'],
   ['--preview-line-height', 'App.tsx'],
-  ['--font-mono', 'App.tsx（编辑器字体设置）'],
+  // --font-mono 由 globals.css 声明并由主题覆盖；App 刻意不写它（会破坏代码等宽），
+  // 早期清单把它记成「App.tsx 注入」是错的，这里不再列入 JS_INJECTED。
 ])
 
 /** 与明暗模式无关的变量：只定义一次就是正确的，不该按"亮/暗各一次"去要求。
  *  装饰/流光的尺寸、节奏、混合模式也属于这一类（它们不是颜色）。
  *  字体族同理：字体不分明暗，只写一次是对的。
- *  --sel-toolbar-* 是**用户明确确认的有意设计**：划词工具栏是浮动小面板，
- *  暗色模式下若跟着变暗会显著影响可见性，所以刻意沿用亮色值 ⇒ 不参与本检查。 */
+ *  --toc-* 派生自 --editor-surface/--editor-border，也只需写一次。 */
 const MODE_INDEPENDENT = new Set([
   '--font-size-base', '--line-height', '--paragraph-spacing',
   '--border-radius', '--radius-xs', '--radius-sm', '--radius-md',
   '--radius-lg', '--radius-xl', '--radius-full',
-  '--sel-toolbar-bg', '--sel-toolbar-text', '--sel-toolbar-border',
-  '--sel-toolbar-hover', '--sel-toolbar-accent',
+  '--toc-bg', '--toc-border', '--toc-radius', '--toc-padding', '--toc-margin',
 ])
 const isModeIndependent = (v) =>
   MODE_INDEPENDENT.has(v) || /^--font-/.test(v) || /-(deco|sheen)-/.test(v)
@@ -64,6 +66,15 @@ const isModeIndependent = (v) =>
 const read = (p) => readFileSync(p, 'utf8')
 const declaredVars = (text) => [...text.matchAll(/^\s*(--[\w-]+)\s*:/gm)].map((m) => m[1])
 const usedVars = (text) => [...text.matchAll(/var\(\s*(--[\w-]+)/g)].map((m) => m[1])
+
+/** 纹路声明取值：值可能跨行（渐变常分行写），所以按 ; 截止而不是按行取 */
+function decoDecl(text, region, kind) {
+  const m = new RegExp(`--${region}-deco-${kind}\\s*:\\s*([^;]+);`).exec(text)
+  return m ? m[1].replace(/\s+/g, ' ').trim() : null
+}
+
+/** 支持纹路的四个区域（与 globals.css 的 --<region>-deco-* / -sheen-* 对齐） */
+const DECO_REGIONS = ['toolbar', 'tabbar', 'sidebar', 'statusbar']
 
 /** 解析 #rgb / #rrggbb；其它颜色格式返回 null（对比度检查会跳过并告警）。 */
 function parseHexColor(v) {
@@ -117,6 +128,27 @@ try {
   tailwindSource = ''
 }
 const themeFiles = readdirSync(liveThemeDir).filter((n) => n.endsWith('.css')).sort()
+
+/** 从某个顶层变量块里取 `--x: value`（globals 的 :root / .dark 用作主题缺失 token 的兜底） */
+function varsFromBlock(text, selector) {
+  const map = new Map()
+  const re = new RegExp(`${selector}\\s*\\{([\\s\\S]*?)\\n\\}`, 'm')
+  const m = re.exec(text)
+  if (!m) return map
+  for (const x of m[1].matchAll(/^\s*(--[\w-]+)\s*:\s*([^;]+);/gm)) map.set(x[1], x[2].trim())
+  return map
+}
+const globalsLight = varsFromBlock(globalsText, '(?:^|\\n):root')
+const globalsDark = varsFromBlock(globalsText, '(?:^|\\n)\\.dark')
+
+/** 内置主题清单（swatch 与 CSS 的一致性检查用） */
+const manifestPath = join(liveThemeDir, 'builtin.json')
+let manifest = { themes: [] }
+try {
+  manifest = JSON.parse(read(manifestPath))
+} catch {
+  manifest = { themes: [] }
+}
 // 主题文件自身的结构性规则也会消费变量（如 .editor-content p { margin: … var(--paragraph-spacing) }），
 // 所以"被消费"必须把主题文件算进去，否则会把主题内部自用的旋钮误报成死声明
 const themeSource = themeFiles.map((f) => read(join(liveThemeDir, f))).join('\n')
@@ -173,17 +205,12 @@ for (const file of themeFiles) {
     failures.push(`${file}  缺少 \`:root.theme-${name}\` 选择器（文件名与主题名必须一致）`)
   }
 
-  // 7) 标题六阶：六个颜色令牌齐全，且 H4-H6 有显式元素规则。
-  //    允许自定义主题走全局 fallback，但**预设主题必须完整**，否则又会出现“H5/H6 像正文”。
+  // 7) 标题六阶：六个颜色令牌必须齐全（预设主题不得只写 H1-H3）。
+  //    不再强制每个主题写 h4-h6 元素规则：令牌相同即交给全局版式，避免为过门禁抄规则。
   const headingProblems = []
   for (const n of [1, 2, 3, 4, 5, 6]) {
     if (!new RegExp(`--editor-h${n}\\s*:`).test(text)) {
       headingProblems.push(`--editor-h${n}`)
-    }
-  }
-  for (const n of [4, 5, 6]) {
-    if (!new RegExp(`\\.editor-content\\.theme-${name} h${n}\\s*\\{`).test(text)) {
-      headingProblems.push(`h${n} 元素规则`)
     }
   }
   if (headingProblems.length) {
@@ -196,6 +223,16 @@ for (const file of themeFiles) {
   if (rootBlocks.length < 2) {
     failures.push(`${file}  找不到亮/暗两个 :root.theme-${name} 变量块`)
   }
+  /** 主题自己的亮/暗令牌表（缺失时由 globals 同名块兜底） */
+  const varsByMode = { light: new Map(), dark: new Map() }
+  for (const block of rootBlocks) {
+    const key = block[0].includes('.dark') ? 'dark' : 'light'
+    for (const x of block[1].matchAll(/^\s*(--[\w-]+)\s*:\s*([^;]+);/gm)) {
+      varsByMode[key].set(x[1], x[2].trim())
+    }
+  }
+  const effective = (mode, key) =>
+    varsByMode[mode].get(key) ?? (mode === 'dark' ? globalsDark : globalsLight).get(key)
   for (const block of rootBlocks) {
     const mode = block[0].includes('.dark') ? '暗色' : '亮色'
     const body = block[1]
@@ -225,6 +262,119 @@ for (const file of themeFiles) {
           `${file}  ${mode} --editor-h${n} 对比度 ${ratio.toFixed(2)}:1 < ${need}:1`
         )
       }
+    }
+  }
+
+  // 9) swatch 一致性：builtin.json 的 [背景色, 强调色] 必须与 CSS 的亮色令牌一致，
+  //    否则设置面板的色块会和实际观感对不上（历史上 7 个主题漂移过）。
+  const meta = manifest.themes.find((t) => t.id === name)
+  if (!meta) {
+    failures.push(`${file}  未在 builtin.json 注册（用户看不到 / 无法选中）`)
+  } else if (Array.isArray(meta.swatch) && meta.swatch.length >= 2) {
+    const actualBg = varsByMode.light.get('--editor-bg')
+    const actualAccent = varsByMode.light.get('--editor-accent')
+    if (actualBg && actualBg.toLowerCase() !== String(meta.swatch[0]).toLowerCase()) {
+      failures.push(`${file}  swatch[0] ${meta.swatch[0]} ≠ 亮色 --editor-bg ${actualBg}`)
+    }
+    if (actualAccent && actualAccent.toLowerCase() !== String(meta.swatch[1]).toLowerCase()) {
+      failures.push(`${file}  swatch[1] ${meta.swatch[1]} ≠ 亮色 --editor-accent ${actualAccent}`)
+    }
+  }
+
+  // 10) 可访问性：关键文字/背景对 ≥ 4.5:1（非十六进制值跳过；渐变底跳过）。
+  //     code 令牌缺失时按 globals 的同模式兜底 —— 这才是用户实际看到的颜色。
+  const contrastPairs = [
+    ['--on-accent', '--editor-accent', '强调色上的文字'],
+    ['--link-color', '--editor-bg', '链接'],
+    ['--prose-body', '--editor-bg', '正文'],
+    ['--sidebar-text', '--sidebar-bg', '侧栏弱化文字'],
+    ['--statusbar-text', '--statusbar-bg', '状态栏文字'],
+    ['--table-head-fg', '--table-head-bg', '表头文字'],
+  ]
+  const codeTokens = ['keyword', 'type', 'string', 'number', 'constant', 'builtin', 'function', 'tag', 'comment', 'variable', 'attr', 'operator']
+  for (const mode of ['light', 'dark']) {
+    const modeLabel = mode === 'dark' ? '暗色' : '亮色'
+    for (const [fgKey, bgKey, label] of contrastPairs) {
+      const fg = parseHexColor(effective(mode, fgKey))
+      const bg = parseHexColor(effective(mode, bgKey))
+      if (!fg || !bg) continue
+      const ratio = contrastRatio(fg, bg)
+      if (ratio < 4.5) {
+        failures.push(`${file}  ${modeLabel}${label}对比度 ${ratio.toFixed(2)}:1 < 4.5:1（${fgKey} / ${bgKey}）`)
+      }
+    }
+    const bg = parseHexColor(effective(mode, '--editor-bg'))
+    if (!bg) continue
+    for (const token of codeTokens) {
+      const fg = parseHexColor(effective(mode, `--code-${token}`))
+      if (!fg) continue
+      const ratio = contrastRatio(fg, bg)
+      if (ratio < 4.5) {
+        failures.push(`${file}  ${modeLabel} --code-${token} 对比度 ${ratio.toFixed(2)}:1 < 4.5:1`)
+      }
+    }
+  }
+
+  // 11) 结构健康：空规则 / 同模式重复选择器 / 字面量圆角 / 规则里的字面色
+  const structure = text.replace(/\/\*[\s\S]*?\*\//g, '')
+  const selectorSeen = new Map()
+  let emptyRules = 0
+  let literalRadius = 0
+  let literalColor = 0
+  for (const m of structure.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const sel = m[1].trim().replace(/\s+/g, ' ')
+    if (!sel || sel.startsWith(':root') || sel.startsWith('@')) continue
+    const body = m[2]
+    if (!body.trim()) emptyRules += 1
+    const key = (sel.startsWith('.dark') ? 'D|' : 'L|') + sel
+    selectorSeen.set(key, (selectorSeen.get(key) || 0) + 1)
+    const isPseudo = /::?(before|after)/.test(sel)
+    for (const raw of body.split(';')) {
+      const i = raw.indexOf(':')
+      if (i < 0) continue
+      const prop = raw.slice(0, i).trim()
+      const value = raw.slice(i + 1).trim()
+      if (prop === 'border-radius' && /^\d/.test(value)) literalRadius += 1
+      if (isPseudo) continue
+      if (!/^(color|background|background-color)$/.test(prop)) continue
+      if (!/#[0-9a-f]{3,8}|rgba?\(/i.test(value)) continue
+      if (/gradient|url\(|color-mix/.test(value)) continue
+      literalColor += 1
+    }
+  }
+  const dupSelectors = [...selectorSeen].filter(([, n]) => n > 1).map(([k]) => k.replace(/^[DL]\|/, ''))
+  if (emptyRules) failures.push(`${file}  空规则 ${emptyRules} 条`)
+  if (dupSelectors.length) failures.push(`${file}  同模式重复选择器：${dupSelectors.slice(0, 4).join(' | ')}`)
+  if (literalRadius) failures.push(`${file}  字面量圆角 ${literalRadius} 处（应使用 --radius-* 阶梯）`)
+  if (literalColor) failures.push(`${file}  规则内字面色值 ${literalColor} 处（应走散文/代码令牌）`)
+
+  // 12) 标题色阶断裂检测属于「设计建议」不设门禁：cyberpunk 这类多色标题是有意设计，
+  //     机器很难区分「故意多色」与「配错」，只在规范里给指引。
+
+  // 13) 纹路几何：渐变/图案必须给**显式整数** background-size。
+  //     · auto：WebKit（Linux WebKitGTK / macOS）会先把重复渐变栅格化成小图再拉伸，
+  //       斜线边缘被插值糊开（2px → 4~6px 且宽窄不匀），Chromium 直接按元素尺寸绘制 ——
+  //       v0.4.7 织锦黄「Linux 斜纹更粗」就是这个原因。
+  //     · 小数 px：反过来，Chromium 会重采样导致 Windows 上发糊。
+  //     url() 纹路用 auto = 按图片原始尺寸平铺，不重采样，不参与本检查。
+  for (const region of DECO_REGIONS) {
+    const image = decoDecl(text, region, 'image')
+    if (!image || image === 'none' || image.startsWith('url(')) continue
+    const size = decoDecl(text, region, 'size') ?? 'auto' // 未声明时回落到 globals 的 auto
+    if (size === 'auto') {
+      failures.push(
+        `${file}  --${region}-deco-size: auto 用于渐变/图案纹路 —— WebKit 会先栅格化再拉伸，` +
+          `Linux / macOS 上纹路变粗且宽窄不匀（Windows 正常）；请改成显式整数 tile，` +
+          `斜纹示例：--${region}-deco-size: 14px 14px（周期取 14√2 / 2 = 9.9px）`
+      )
+      continue
+    }
+    const fractional = [...size.matchAll(/(\d*\.\d+)\s*px/g)].map((m) => `${m[1]}px`)
+    if (fractional.length) {
+      warnings.push(
+        `${file}  --${region}-deco-size: ${size} 含小数像素（${fractional.join(', ')}）—— ` +
+          `Chromium 会对 tile 重采样，Windows 上纹路发糊；请改用整数 tile`
+      )
     }
   }
 

@@ -4,8 +4,10 @@ import { Bot, Send, Square, Trash2, Copy, Check, FileDown, FilePlus2, X, Sparkle
 import { useSettingsStore } from '../stores/settingsStore'
 import { providerById } from '../lib/ai-providers'
 import { invokeTauriOrThrow } from '../lib/tauri'
+import { writeClipboardText } from '../lib/clipboard'
 import { loadSkills, loadSkillPrompt, type Skill } from '../lib/ai-skills'
 import { SKILLS_CHANGED_EVENT } from '../lib/skillsAdmin'
+import { capsuleLabel } from '../lib/capsuleLabel'
 import SkillIcon from './SkillIcon'
 import { useI18n } from '../i18n'
 
@@ -228,6 +230,7 @@ export default function AIChatPanel({ open, onClose, docContent, docName, onInse
         setFromSelection(true)
         const el = editorRef.current
         if (el) {
+          resetEmptyEditor(el)
           // 1. 插入文本胶囊（📄）
           const textCapsule = document.createElement('span')
           const capsuleId = `tc-${++capsuleIdCounter.current}`
@@ -236,10 +239,8 @@ export default function AIChatPanel({ open, onClose, docContent, docName, onInse
           capsuleTextMap.current.set(capsuleId, aiPendingAction.selectedText)
           textCapsule.innerHTML =
             '<span class="skill-tag-icon">📄</span><span class="skill-tag-name"></span><span class="skill-tag-x">✕</span>'
-          const displayName = aiPendingAction.selectedText.length > 20
-            ? aiPendingAction.selectedText.slice(0, 20) + '…'
-            : aiPendingAction.selectedText
-          ;(textCapsule.querySelector('.skill-tag-name') as HTMLElement).textContent = displayName
+          ;(textCapsule.querySelector('.skill-tag-name') as HTMLElement).textContent =
+            capsuleLabel(aiPendingAction.selectedText)
           ;(textCapsule.querySelector('.skill-tag-x') as HTMLElement).addEventListener('click', () => textCapsule.remove())
           el.appendChild(textCapsule)
           const space1 = document.createTextNode('\u00A0')
@@ -277,6 +278,7 @@ export default function AIChatPanel({ open, onClose, docContent, docName, onInse
       // 插入选中文本胶囊到输入区
       const el = editorRef.current
       if (el) {
+        resetEmptyEditor(el)
         const capsule = document.createElement('span')
         const capsuleId = `tc-${++capsuleIdCounter.current}`
         capsule.className = `skill-tag ${capsuleId}`
@@ -284,10 +286,8 @@ export default function AIChatPanel({ open, onClose, docContent, docName, onInse
         capsuleTextMap.current.set(capsuleId, aiPendingAction.text)
         capsule.innerHTML =
           '<span class="skill-tag-icon">📄</span><span class="skill-tag-name"></span><span class="skill-tag-x">✕</span>'
-        const displayName = aiPendingAction.text.length > 20
-          ? aiPendingAction.text.slice(0, 20) + '…'
-          : aiPendingAction.text
-        ;(capsule.querySelector('.skill-tag-name') as HTMLElement).textContent = displayName
+        ;(capsule.querySelector('.skill-tag-name') as HTMLElement).textContent =
+          capsuleLabel(aiPendingAction.text)
         ;(capsule.querySelector('.skill-tag-x') as HTMLElement).addEventListener('click', () => capsule.remove())
         el.appendChild(capsule)
         const space = document.createTextNode('\u00A0')
@@ -412,6 +412,19 @@ export default function AIChatPanel({ open, onClose, docContent, docName, onInse
     if (!el) return
     el.innerHTML = ''
     if (activeSkillRef.current) removeSkill()
+  }
+
+  /**
+   * 插入胶囊前清掉「实质为空」输入区的残留节点。
+   *
+   * contenteditable 里把文字删干净后浏览器会留下一个 `<br>`（实测 WebKit / Chromium 都是），
+   * 直接 append 胶囊会排在它后面 —— 表现为「首行空着、胶囊从第二行开始」。
+   * 只有既没有真实文字、也没有任何胶囊时才重置；用户写的空行也是空内容，一并清掉。
+   */
+  const resetEmptyEditor = (el: HTMLElement) => {
+    if (el.querySelector('.skill-tag')) return
+    const text = (el.textContent ?? '').replace(/\u00A0/g, '').trim()
+    if (!text) el.innerHTML = ''
   }
 
   // 发送一条消息（含系统提示 + 可选的当前文档上下文）
@@ -596,7 +609,8 @@ export default function AIChatPanel({ open, onClose, docContent, docName, onInse
   }
 
   const handleCopy = async (content: string) => {
-    await navigator.clipboard.writeText(content)
+    const ok = await writeClipboardText(content)
+    if (!ok) return
     setCopiedIndex(messages.findIndex((m) => m.role === 'assistant' && m.content === content))
     setTimeout(() => setCopiedIndex(null), 1500)
   }

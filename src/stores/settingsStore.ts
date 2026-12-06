@@ -11,12 +11,17 @@ import {
   DEFAULT_SLIDE_COL_ALIGN, DEFAULT_SLIDE_COL_STYLE,
   isSlideColAlign, isSlideColStyle, type SlideColAlign, type SlideColStyle,
 } from '../lib/slideColumns.ts'
-import { DEFAULT_READER_ANIM, type ReaderAnim } from '../lib/readerAnimation.ts'
+import { DEFAULT_READER_ANIM, isReaderAnim, type ReaderAnim } from '../lib/readerAnimation.ts'
 import {
   DEFAULT_SELECTION_ACTIONS,
   normalizeSelectionActions,
   type SelectionActionConfig,
 } from '../lib/selectionActions.ts'
+import {
+  DEFAULT_SELECTION_FORMATS,
+  normalizeSelectionFormats,
+  type SelectionFormatConfig,
+} from '../lib/selectionFormats.ts'
 
 /** 内容区宽度（正文列 max-width）的取值区间与默认值（px）。
  *  拖拽手柄（components/ContentWidthHandles.tsx）与存档迁移共用同一组边界，避免两处各写一套。 */
@@ -110,6 +115,8 @@ export interface SettingsState {
 
   // 实时模式动画
   liveAnimationMode: 'blur' | 'flash' | 'glow' | 'ripple'
+  /** 实时模式页面工作区：正文居中成纸张页，四周显示工作区背景（仅实时模式生效） */
+  livePageFrame: boolean
 
   // 插件
   enabledPlugins: string[]
@@ -200,6 +207,15 @@ export interface SettingsState {
    *  跳过 0.3.5 不影响 0.3.6 的提示；清单版本相同也不会反复打扰 */
   skippedUpdateVersion: string
 
+  // 文件关联（v0.4.7）
+  /** 用户开过「Markdown 默认编辑器」：跨版本记住意图，升级后据此自动重放一次注册 */
+  assocMarkdown: boolean
+  /** 用户开过「EPUB 默认阅读器」：同上 */
+  assocEpub: boolean
+  /** 上次成功注册关联的应用版本。与当前版本不一致时，启动后重放一次
+   *  （覆盖 AppImage 换文件名 / 便携版换目录 / 安装器重写注册表导致的失效） */
+  assocAppliedVersion: string
+
   // PPTX 导出（v0.4.0）
   /** 「PPTX 导出说明」首次提示是否已读：只在第一次打开导出弹窗时展示 */
   pptxExportHintSeen: boolean
@@ -234,10 +250,18 @@ export interface SettingsState {
   // 划词助手（v0.4.4）
   /** 划词工具栏的功能顺序与自定义显示名；默认见 lib/selectionActions.ts */
   selectionActions: SelectionActionConfig[]
+  /** 划词时显示工具条还是格式条（v0.4.5）；星芒进文档内 AI，右侧按钮切换两栏 */
+  selectionBarMode: 'actions' | 'format'
+  /** 划词格式条的顺序与显示开关；默认见 lib/selectionFormats.ts */
+  selectionFormats: SelectionFormatConfig[]
+  /** 首次划词时提示过「点 ✦ 让 AI 改写选区 · 点 ⇄ 切换格式条」 */
+  selectionModeHintSeen: boolean
 
   // AI 面板运行时状态（不持久化）
   /** AI 面板是否打开 */
   aiPanelOpen: boolean
+  /** 文档内 AI 创作浮层的快捷键：双击 Ctrl / 关闭 */
+  inlineAIShortcut: 'doubleCtrl' | 'off'
   /** 来自划词助手的待执行动作 */
   aiPendingAction: { type: 'skill'; skillId: string; fromSelection?: boolean; selectedText?: string } | { type: 'chat'; text: string } | null
 
@@ -287,6 +311,7 @@ export const useSettingsStore = create<SettingsState>()(
 
       // 实时模式动画
       liveAnimationMode: 'blur',
+      livePageFrame: false,
 
       // 插件：EPUB 导出作为首个内置插件，默认启用；公式/Mermaid 已是核心能力
       enabledPlugins: ['epub'],
@@ -348,6 +373,11 @@ export const useSettingsStore = create<SettingsState>()(
       autoCheckUpdate: true,
       skippedUpdateVersion: '',
 
+      // 文件关联（v0.4.7）：默认不接管系统默认程序；没注册过任何版本
+      assocMarkdown: false,
+      assocEpub: false,
+      assocAppliedVersion: '',
+
       // PPTX 导出（v0.4.0）：首次提示未读；默认写备注与页脚；超页默认「警告并列出页码」
       pptxExportHintSeen: false,
       pptxIncludeNotes: true,
@@ -370,9 +400,14 @@ export const useSettingsStore = create<SettingsState>()(
 
       // 划词助手（v0.4.4）：默认保持旧的 6 个按钮
       selectionActions: DEFAULT_SELECTION_ACTIONS.map((a) => ({ ...a })),
+      // 划词助手（v0.4.5）：默认显示工具条；格式条默认 13 项 + 链接隐藏
+      selectionBarMode: 'actions',
+      selectionFormats: DEFAULT_SELECTION_FORMATS.map((f) => ({ ...f })),
+      selectionModeHintSeen: false,
 
       // AI 面板运行时状态
       aiPanelOpen: false,
+  inlineAIShortcut: 'doubleCtrl',
       aiPendingAction: null,
 
       // 方法
@@ -410,7 +445,12 @@ export const useSettingsStore = create<SettingsState>()(
       // v25: PPTX 导出范围持久化 —— 新增 pptxRangeMode / pptxRangeStart / pptxRangeEnd
       // v26: 合并 custom 导出偏好 —— Word 引擎 / Pandoc 模板 /
       //      pluginExportOptions，并迁移旧 exportOptionValues
-      version: 27,
+      // v26: 划词格式条 —— 新增 selectionBarMode（工具条/格式条）与 selectionFormats
+      // v27: 文档内 AI 快捷键去掉 Ctrl+Enter（与「发送」的惯性语义冲突），历史值迁移为双击 Ctrl
+      // v32: 文件关联跨版本记忆 —— 新增 assocMarkdown / assocEpub / assocAppliedVersion，
+      //      升级后据此自动重放注册（AppImage 换文件名、便携版换目录都会让系统关联失效）
+      // v33: 阅读模式隐藏「书卷翻页」动画（三端观感差）—— 旧存档里的 readerAnim=flip 回退到默认
+      version: 33,
       migrate: (persisted: unknown, persistedVersion: number) => {
         // 自动迁移旧字体栈到 MiSans 方案
         const oldFont = "'DengXian', 'Microsoft YaHei', 'Noto Sans SC', system-ui, sans-serif"
@@ -526,6 +566,45 @@ export const useSettingsStore = create<SettingsState>()(
           }
           state.pptxRangeStart = Math.trunc(clampNumber(state.pptxRangeStart, 1, 9999, 1))
           state.pptxRangeEnd = Math.trunc(clampNumber(state.pptxRangeEnd, 0, 9999, 0))
+          // v26：划词格式条。模式只认枚举值；格式列表去重、补缺项、至少保留一个显示项。
+          if (state.selectionBarMode !== 'actions' && state.selectionBarMode !== 'format') {
+            state.selectionBarMode = 'actions'
+          }
+          state.selectionFormats = normalizeSelectionFormats(state.selectionFormats)
+          if (typeof state.selectionModeHintSeen !== 'boolean') state.selectionModeHintSeen = false
+          // v27：文档内 AI 快捷键去掉 Ctrl+Enter —— Ctrl+Enter 在各类 AI / 聊天应用里
+          // 普遍是「发送」，用它打开浮层违背惯性。历史值统一迁移为双击 Ctrl（功能保留），
+          // 非法值回落到默认；「关闭」保持不变。
+          if (state.inlineAIShortcut !== 'off') state.inlineAIShortcut = 'doubleCtrl'
+          // v28 曾把 brocade 回退到默认主题；v0.4.6「织锦黄」恢复为正式主题，旧存档直接保留。
+          // v29：精简预设主题（facebook / tech / matrix / sunset 移出，移入 scripts/theme-samples/）。
+          // 选中过被删主题的存档按「最接近的保留主题」回退，避免 read_theme_css 取不到文件而空白。
+          const retiredThemes: Record<string, string> = {
+            facebook: 'academic',
+            tech: 'academic',
+            matrix: 'cyberpunk',
+            sunset: 'vibrant',
+          }
+          if (typeof state.currentTheme === 'string' && retiredThemes[state.currentTheme]) {
+            state.currentTheme = retiredThemes[state.currentTheme]
+          }
+          if (typeof state.customCssBase === 'string' && retiredThemes[state.customCssBase]) {
+            state.customCssBase = retiredThemes[state.customCssBase]
+          }
+          // v30：梅子（plum）更名为樱花粉（sakura），色相由洋红 H309 调整为粉 H322。
+          if (state.currentTheme === 'plum') state.currentTheme = 'sakura'
+          if (state.customCssBase === 'plum') state.customCssBase = 'sakura'
+          // v31：苔原（tundra）与自然风辨识度不足，移出预设；存档回退自然风。
+          if (state.currentTheme === 'tundra') state.currentTheme = 'nature'
+          if (state.customCssBase === 'tundra') state.customCssBase = 'nature'
+          // v32：文件关联的跨版本记忆。存量存档没有这三个键 ⇒ 补默认值
+          // （默认不接管系统默认程序，也不会因为缺键而在启动时误注册）。
+          if (typeof state.assocMarkdown !== 'boolean') state.assocMarkdown = false
+          if (typeof state.assocEpub !== 'boolean') state.assocEpub = false
+          if (typeof state.assocAppliedVersion !== 'string') state.assocAppliedVersion = ''
+          // v33：阅读模式的「书卷翻页」3D 动画已下线（Windows / Linux / macOS 实测观感都差）。
+          // 旧存档选过它、或被手工改写成未知值的，统一回退默认动画。
+          if (!isReaderAnim(state.readerAnim)) state.readerAnim = DEFAULT_READER_ANIM
           // v14：PPTX 导出。存量存档没有这四个键 ⇒ 补默认值。
           // 超页策略只认枚举值（手改 localStorage 写入非法值会让分段按钮全灭）。
           if (typeof state.pptxExportHintSeen !== 'boolean') state.pptxExportHintSeen = false

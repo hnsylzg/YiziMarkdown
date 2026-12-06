@@ -144,7 +144,7 @@ async fn save_file_dialog(app: tauri::AppHandle, file_name: Option<String>, exte
             }
         } else {
             dialog
-                .add_filter("Markdown", &["md", "markdown"])
+                .add_filter("Markdown", &["md", "markdown", "mdown", "mkd", "mkdn", "mdwn"])
                 .add_filter("Text", &["txt"])
         };
         match dialog.blocking_save_file() {
@@ -366,7 +366,7 @@ async fn pick_and_read_file(app: tauri::AppHandle) -> Result<FileReadResult, Str
     tauri::async_runtime::spawn_blocking(move || {
         let result = app.dialog()
             .file()
-            .add_filter("Markdown / EPUB", &["md", "markdown", "txt", "epub"])
+            .add_filter("Markdown / EPUB", &["md", "markdown", "mdown", "mkd", "mkdn", "mdwn", "txt", "epub"])
             .blocking_pick_file()
             .ok_or_else(|| "User cancelled".to_string())?;
 
@@ -1510,11 +1510,16 @@ fn list_templates() -> Result<Vec<String>, String> {
         return Ok(vec![]);
     }
 
+    // 模板取常见的 Markdown 扩展名（与文件关联 / 打开对话框保持同一份清单）
+    let md_suffixes: Vec<String> = MD_EXTENSIONS.iter().map(|e| format!(".{}", e)).collect();
     let mut templates: Vec<String> = fs::read_dir(&dir)
         .map_err(|e| format!("Failed to read templates dir: {}", e))?
         .flatten()
         .map(|e| e.file_name().to_string_lossy().to_string())
-        .filter(|n| n.ends_with(".md") || n.ends_with(".markdown"))
+        .filter(|n| {
+            let lower = n.to_lowercase();
+            md_suffixes.iter().any(|suffix| lower.ends_with(suffix.as_str()))
+        })
         .collect();
     templates.sort();
     Ok(templates)
@@ -1854,6 +1859,15 @@ mod macos_file_assoc {
     }
 }
 
+/// 关联到「Markdown 编辑器」的扩展名。
+///
+/// · Windows：逐个写 `HKCU\Software\Classes\.<ext>`（本文件的注册代码用）
+/// · macOS：进 `tauri.conf.json` 的 ext 列表 → Info.plist 的文档类型
+/// · Linux：由 shared-mime-info 把 `.md/.markdown/.mkd` 映射到 `text/markdown`，
+///   其余扩展名系统没有映射，声明了也不会生效（保留在列表里只为跨平台一致）
+#[allow(dead_code)] // 仅 Windows 分支使用；其它平台编译时保留定义避免 cfg 噪音
+const MD_EXTENSIONS: &[&str] = &["md", "markdown", "mdown", "mkd", "mkdn", "mdwn"];
+
 /// 注册 .md 文件关联到当前 exe（Windows 写注册表 / macOS 用 LaunchServices）
 #[tauri::command]
 fn associate_md_files() -> Result<bool, String> {
@@ -1882,11 +1896,13 @@ fn associate_md_files() -> Result<bool, String> {
         cmd_key.set_value("", &format!(r#""{}" "%1""#, exe_path.to_string_lossy()))
             .map_err(|e| format!("Failed to set command: {}", e))?;
 
-        // 2. 将 .md 扩展名指向自定义类型
-        let (ext_key, _) = hkcu.create_subkey(r"Software\Classes\.md")
-            .map_err(|e| format!("Failed to create .ext key: {}", e))?;
-        ext_key.set_value("", &"YiziMarkdown.md")
-            .map_err(|e| format!("Failed to set .md handler: {}", e))?;
+        // 2. 将常见 Markdown 扩展名都指向同一个类型
+        for ext in MD_EXTENSIONS {
+            let (ext_key, _) = hkcu.create_subkey(format!(r"Software\Classes\.{}", ext))
+                .map_err(|e| format!("Failed to create .{} key: {}", ext, e))?;
+            ext_key.set_value("", &"YiziMarkdown.md")
+                .map_err(|e| format!("Failed to set .{} handler: {}", ext, e))?;
+        }
 
         return Ok(true);
     }
@@ -1921,8 +1937,10 @@ fn disassociate_md_files() -> Result<bool, String> {
         // 删除自定义类型（递归）
         let _ = hkcu.delete_subkey_all(r"Software\Classes\YiziMarkdown.md");
 
-        // 恢复 .md 扩展名为系统默认（删除 HKCU 中的覆盖即可）
-        let _ = hkcu.delete_subkey(r"Software\Classes\.md");
+        // 恢复所有 Markdown 扩展名为系统默认（删除 HKCU 中的覆盖即可）
+        for ext in MD_EXTENSIONS {
+            let _ = hkcu.delete_subkey(format!(r"Software\Classes\.{}", ext));
+        }
 
         return Ok(true);
     }
@@ -1954,14 +1972,34 @@ fn is_md_associated() -> Result<bool, String> {
 
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
 
-        // 检查 .md 扩展名是否指向 YiziMarkdown.md
-        if let Ok(ext_key) = hkcu.open_subkey(r"Software\Classes\.md") {
-            if let Ok(handler) = ext_key.get_value::<String, _>("") {
-                return Ok(handler == "YiziMarkdown.md");
+        // 1) 注册的命令必须仍指向当前 exe：便携版换目录 / 升级换文件名后这里会失败，
+        //    前端据此在启动时重放一次关联（见 App.tsx 的 assocAppliedVersion 自愈）。
+        let Ok(exe) = std::env::current_exe() else {
+            return Ok(false);
+        };
+        let exe = exe.to_string_lossy().to_lowercase();
+        let command_ok = hkcu
+            .open_subkey(r"Software\Classes\YiziMarkdown.md\shell\open\command")
+            .and_then(|k| k.get_value::<String, _>(""))
+            .map(|v| v.to_lowercase().contains(&exe))
+            .unwrap_or(false);
+        if !command_ok {
+            return Ok(false);
+        }
+
+        // 2) 常见 Markdown 扩展名必须全部指向本应用的类型
+        for ext in MD_EXTENSIONS {
+            let ok = hkcu
+                .open_subkey(format!(r"Software\Classes\.{}", ext))
+                .and_then(|k| k.get_value::<String, _>(""))
+                .map(|v| v == "YiziMarkdown.md")
+                .unwrap_or(false);
+            if !ok {
+                return Ok(false);
             }
         }
 
-        return Ok(false);
+        return Ok(true);
     }
 
     #[cfg(target_os = "macos")]
@@ -2104,6 +2142,21 @@ fn is_epub_associated() -> Result<bool, String> {
         use winreg::RegKey;
 
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+
+        // 注册的命令必须仍指向当前 exe（便携版换目录后需要重新注册）
+        let Ok(exe) = std::env::current_exe() else {
+            return Ok(false);
+        };
+        let exe = exe.to_string_lossy().to_lowercase();
+        let command_ok = hkcu
+            .open_subkey(r"Software\Classes\YiziMarkdown.epub\shell\open\command")
+            .and_then(|k| k.get_value::<String, _>(""))
+            .map(|v| v.to_lowercase().contains(&exe))
+            .unwrap_or(false);
+        if !command_ok {
+            return Ok(false);
+        }
+
         if let Ok(ext_key) = hkcu.open_subkey(r"Software\Classes\.epub") {
             if let Ok(handler) = ext_key.get_value::<String, _>("") {
                 return Ok(handler == "YiziMarkdown.epub");
@@ -2617,6 +2670,8 @@ fn main() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
+        // 系统剪贴板读写：前端 navigator.clipboard.readText 在 WebView2 里没有权限
+        .plugin(tauri_plugin_clipboard_manager::init())
         // 在线更新（v0.3.4）：pubkey / endpoints / installMode 都在 tauri.conf.json 的 plugins.updater
         .plugin(tauri_plugin_updater::Builder::new().build())
         // PDF 导出：隐藏窗口通过 yiziexport 自定义协议加载内联 HTML（WebView2 不支持直接导航 data: URL）
@@ -2754,8 +2809,31 @@ fn main() {
             // 先把 Tauri 解析出的**只读资源目录**记下来，之后的资源读取全部走它：
             // deb → /usr/lib/YiziMarkdown；AppImage → AppDir/usr/lib/YiziMarkdown；
             // dev → cargo 输出目录（与改动前一致）。详见 get_app_root()。
+            //
+            // 便携 tar 包直接运行 exe 时，Tauri 仍会返回 /usr/lib/YiziMarkdown，
+            // 但这个目录并不存在；此时不要写入 RESOURCE_DIR，让 get_app_root()
+            // 回落到 exe 同级，tar 包才能免安装运行。
             if let Ok(dir) = app.path().resource_dir() {
-                let _ = RESOURCE_DIR.set(normalize_app_path(dir));
+                let dir = normalize_app_path(dir);
+                // 便携 tar：exe 同级自带 themes/，优先用它，避免系统里恰好装过一份
+                // 旧版时误读 /usr/lib/YiziMarkdown 的资源。
+                let exe_dir = std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(|p| p.to_path_buf()));
+                let portable = exe_dir
+                    .as_ref()
+                    .map(|d| d.join("themes").is_dir())
+                    .unwrap_or(false);
+                if portable {
+                    eprintln!("[resources] using executable directory");
+                } else if dir.is_dir() {
+                    let _ = RESOURCE_DIR.set(dir);
+                } else {
+                    eprintln!(
+                        "[resources] {} not found, using executable directory",
+                        dir.display()
+                    );
+                }
             }
 
             // 启动时确保目录结构完整（写到用户目录，不再是安装目录）

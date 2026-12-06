@@ -40,7 +40,9 @@ import { loadThemeCatalog, type ThemeEntry } from '../lib/themeCatalog'
 import { buildThemePreviewCss } from '../lib/themePreview'
 import MarkdownEditPreview from './MarkdownEditPreview'
 import SkillIcon from './SkillIcon'
+import SettingsSelect from './SettingsSelect'
 import SelectionToolbarView from './SelectionToolbarView'
+import { SELECTION_FORMAT_ICONS } from './SelectionFormatBar'
 import { SKILL_ICON_NAMES, DEFAULT_SKILL_ICON, resolveSkillIcon } from '../lib/skillIconNames'
 import {
   parseSkillManifest,
@@ -71,6 +73,15 @@ import {
   type SelectionActionConfig,
   type SelectionSystemAction,
 } from '../lib/selectionActions'
+import {
+  DEFAULT_SELECTION_FORMATS,
+  SELECTION_FORMAT_DEFS,
+  enabledSelectionFormats,
+  moveSelectionFormat,
+  setSelectionFormatEnabled,
+  type SelectionFormatConfig,
+  type SelectionFormatId,
+} from '../lib/selectionFormats'
 
 const fallbackFonts = [
   'Consolas', 'Courier New', 'Lucida Console', 'Monaco', 'Menlo',
@@ -129,11 +140,11 @@ const categories: Array<{ key: CategoryKey; labelKey: string; icon: React.ReactN
   { key: 'products', labelKey: 'settings.products', icon: <Boxes size={16} /> },
 ]
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+function Section({ title, children, fill = false }: { title: string; children: React.ReactNode; fill?: boolean }) {
   return (
-    <div className="mb-3">
+    <div className={fill ? 'flex-1 flex flex-col min-h-0' : 'mb-3'}>
       <h3 className="settings-section-title">{title}</h3>
-      <div className="px-5 pb-1 space-y-1">{children}</div>
+      <div className={fill ? 'px-5 pb-1 space-y-1 flex-1 flex flex-col min-h-0' : 'px-5 pb-1 space-y-1'}>{children}</div>
     </div>
   )
 }
@@ -212,6 +223,12 @@ function GeneralSettings() {
       // 以实际系统状态为准：命令返回的是「操作成功」，不是「当前是默认」
       const actual = await invokeTauriOrThrow<boolean>('is_md_associated')
       setIsDefaultEditor(actual === true)
+      // 记住意图：下次升级到这个应用的新版本时自动重放一次注册（见 App.tsx）
+      store.setField('assocMarkdown', actual === true)
+      if (actual === true) {
+        const version = await invokeTauri<string>('get_app_version')
+        if (version) store.setField('assocAppliedVersion', version)
+      }
     } catch (e) {
       console.error('File association failed:', e)
       setAssocError(String(e))
@@ -230,6 +247,11 @@ function GeneralSettings() {
       }
       const actual = await invokeTauriOrThrow<boolean>('is_epub_associated')
       setIsDefaultEpubReader(actual === true)
+      store.setField('assocEpub', actual === true)
+      if (actual === true) {
+        const version = await invokeTauri<string>('get_app_version')
+        if (version) store.setField('assocAppliedVersion', version)
+      }
     } catch (e) {
       console.error('EPUB file association failed:', e)
       setAssocError(String(e))
@@ -247,15 +269,12 @@ function GeneralSettings() {
               label={currentLang === 'en' ? t('settings.language') : `${t('settings.language')} · Language`}
               hint={t('settings.languageHint')}
             >
-              <select
+              <SettingsSelect
                 value={currentLang}
-                onChange={(e) => store.setField('language', e.target.value)}
-                className="settings-select"
-              >
-                {LANGUAGES.map((l) => (
-                  <option key={l.id} value={l.id}>{l.label}</option>
-                ))}
-              </select>
+                onChange={(v) => store.setField('language', v)}
+                ariaLabel={t('settings.language')}
+                options={LANGUAGES.map((l) => ({ value: l.id, label: l.label }))}
+              />
             </Row>
             <Row label={t('settings.interfaceScale')} hint={t('settings.interfaceScaleHint')}>
               <div className="w-full">
@@ -302,10 +321,15 @@ function GeneralSettings() {
           </Section>
           <Section title={t('settings.startup')}>
             <Row label={t('settings.defaultTemplate')}>
-              <select value={store.defaultTemplate} onChange={(e) => store.setField('defaultTemplate', e.target.value)} className="settings-select">
-                <option value="">{t('common.none')}</option>
-                {templates.map((t) => <option key={t} value={t}>{t.replace(/\.\w+$/, '')}</option>)}
-              </select>
+              <SettingsSelect
+                value={store.defaultTemplate}
+                onChange={(v) => store.setField('defaultTemplate', v)}
+                ariaLabel={t('settings.defaultTemplate')}
+                options={[
+                  { value: '', label: t('common.none') },
+                  ...templates.map((f) => ({ value: f, label: f.replace(/\.\w+$/, '') })),
+                ]}
+              />
             </Row>
           </Section>
           <Section title={t('settings.saving')}>
@@ -793,7 +817,7 @@ function AppearanceSettings() {
 // ===================== 实时模式设置 =====================
 function LiveModeSettings() {
   const { t } = useI18n()
-  const { liveAnimationMode, setField } = useSettingsStore()
+  const { liveAnimationMode, livePageFrame, setField } = useSettingsStore()
   
   const animations = [
     { key: 'blur' as const, nameKey: 'settings.animFocus', descKey: 'settings.animFocusDesc', cssKey: 'settings.animFocusCss' },
@@ -806,6 +830,23 @@ function LiveModeSettings() {
     <>
       <div className="settings-content-scroll">
         <div className="space-y-4">
+          <Section title={t('settings.livePageFrame')}>
+            <Row label={t('settings.livePageFrameEnable')}>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={livePageFrame}
+                  onChange={(e) => setField('livePageFrame', e.target.checked)}
+                  className="settings-checkbox"
+                />
+                <span className={`text-xs ${livePageFrame ? 'text-[var(--editor-text)]' : 'text-[var(--sidebar-text)]'}`}>
+                  {livePageFrame ? t('common.enabled') : t('settings.livePageFrameOff')}
+                </span>
+              </label>
+            </Row>
+            <p className="text-[0.6875rem] text-[var(--sidebar-text)] px-5 mt-1">{t('settings.livePageFrameDesc')}</p>
+          </Section>
+
           <Section title={t('settings.animScheme')}>
             <p className="text-[0.6875rem] text-[var(--sidebar-text)] px-5 mb-3">
               {t('settings.animIntro')}
@@ -862,7 +903,7 @@ function LiveModeSettings() {
         </div>
       </div>
       <div className="settings-footer-bar">
-        <button onClick={() => setField('liveAnimationMode', 'blur')} className="settings-btn-secondary">{t('common.restoreDefault')}</button>
+        <button onClick={() => { setField('liveAnimationMode', 'blur'); setField('livePageFrame', false) }} className="settings-btn-secondary">{t('common.restoreDefault')}</button>
       </div>
     </>
   )
@@ -1010,11 +1051,15 @@ function EditorSettings() {
           </Section>
           <Section title={t('settings.cursor')}>
             <Row label={t('settings.cursorStyle')}>
-              <select className="settings-select" value={store.cursorStyle}
-                onChange={(e) => store.setField('cursorStyle', e.target.value as 'text' | 'bold')}>
-                <option value="text">{t('settings.cursorStyleText')}</option>
-                <option value="bold">{t('settings.cursorStyleBold')}</option>
-              </select>
+              <SettingsSelect
+                value={store.cursorStyle}
+                onChange={(v) => store.setField('cursorStyle', v as 'text' | 'bold')}
+                ariaLabel={t('settings.cursorStyle')}
+                options={[
+                  { value: 'text', label: t('settings.cursorStyleText') },
+                  { value: 'bold', label: t('settings.cursorStyleBold') },
+                ]}
+              />
             </Row>
             <Row label={t('settings.mouseSpotlight')} hint={t('settings.mouseSpotlightHint')}>
               <label className="flex items-center gap-2 cursor-pointer">
@@ -1183,6 +1228,7 @@ function EditorSettings() {
 // ===================== 快捷键设置（可视化面板） =====================
 function ShortcutsSettings() {
   const { t } = useI18n()
+  const inlineAIShortcut = useSettingsStore((s) => s.inlineAIShortcut)
   const [map, setMap] = useState<Record<string, string>>({})
   const [originalMap, setOriginalMap] = useState<Record<string, string>>({})
   const [recordingId, setRecordingId] = useState<string | null>(null)
@@ -1268,6 +1314,25 @@ function ShortcutsSettings() {
                 ))}
               </div>
             )}
+          </Section>
+          <Section title={t('settings.inlineAIShortcut')}>
+            <div className="settings-row">
+              <div className="flex-shrink-0">
+                <span className="text-[0.75rem] text-[var(--editor-text)]">{t('settings.inlineAIShortcut')}</span>
+              </div>
+              <div>
+                <SettingsSelect
+                  value={inlineAIShortcut}
+                  onChange={(v) => useSettingsStore.getState().setField('inlineAIShortcut', v as 'doubleCtrl' | 'off')}
+                  ariaLabel={t('settings.inlineAIShortcut')}
+                  options={[
+                    { value: 'doubleCtrl', label: t('settings.inlineAIShortcutDoubleCtrl') },
+                    { value: 'off', label: t('settings.inlineAIShortcutOff') },
+                  ]}
+                />
+              </div>
+            </div>
+            <p className="text-[0.6875rem] text-[var(--sidebar-text)] pt-1">{t('settings.inlineAIShortcutHint')}</p>
           </Section>
           {categories.map(cat => (
             <Section key={cat} title={t(cat)}>
@@ -1382,9 +1447,9 @@ function TemplatesSettings() {
   }
 
   return (
-    <div className="settings-content-scroll">
-      <div className="space-y-4">
-        <Section title={t('settings.docTemplates')}>
+    <div className="settings-content-scroll flex flex-col min-h-0">
+      <div className="space-y-4 flex-1 flex flex-col min-h-0">
+        <Section title={t('settings.docTemplates')} fill={!editing}>
           <div className="flex items-center justify-between pb-2">
             <p className="text-[0.6875rem] text-[var(--sidebar-text)]">{t('settings.templateHint')}</p>
             <button onClick={handleNew} className="text-[0.6875rem] text-[var(--editor-accent)] hover:underline">{t('settings.newTemplate')}</button>
@@ -1399,8 +1464,8 @@ function TemplatesSettings() {
               </div>
             </div>
           ) : (
-            <div className="flex gap-3">
-              <div className="w-44 border border-[var(--editor-border)] rounded-lg overflow-hidden bg-[var(--editor-surface)]" style={{ maxHeight: '260px', overflowY: 'auto' }}>
+            <div className="flex gap-3 flex-1 min-h-0" style={{ minHeight: 260 }}>
+              <div className="w-56 border border-[var(--editor-border)] rounded-lg overflow-y-auto bg-[var(--editor-surface)]">
                 {templates.map((tmpl) => (
                   <button key={tmpl} onClick={() => load(tmpl)} className={`w-full px-3 py-1.5 text-left text-xs hover:bg-[var(--editor-hover)] flex items-center gap-2 ${selected === tmpl ? 'bg-[var(--editor-accent)] text-white' : 'text-[var(--editor-text)]'}`}>
                     <span className="truncate flex-1">{tmpl.replace(/\.\w+$/, '')}</span><Eye size={11} className="opacity-50 flex-shrink-0" />
@@ -1408,15 +1473,15 @@ function TemplatesSettings() {
                 ))}
                 {templates.length === 0 && <div className="px-3 py-3 text-xs text-[var(--sidebar-text)] text-center">{t('settings.noTemplates')}</div>}
               </div>
-              <div className="flex-1 flex flex-col min-w-0">
+              <div className="flex-1 flex flex-col min-w-0 min-h-0">
                 {selected && (
                   <div className="flex items-center justify-end gap-1 mb-1 -mt-1">
                     <button onClick={handleEdit} className="text-[0.6875rem] text-[var(--editor-accent)] hover:underline px-2 py-1">{t('settings.edit')}</button>
                     <button onClick={openDelete} className="text-[0.6875rem] text-red-500 hover:underline px-2 py-1">{t('settings.deleteTemplate')}</button>
                   </div>
                 )}
-                {selected ? <MarkdownEditPreview value={tContent} readOnly minHeight={240} />
-                  : <div className="flex items-center justify-center h-36 text-xs text-[var(--sidebar-text)] border border-[var(--editor-border)] rounded-lg bg-[var(--editor-surface)]">{t('settings.selectToPreview')}</div>}
+                {selected ? <MarkdownEditPreview value={tContent} readOnly fill />
+                  : <div className="flex-1 flex items-center justify-center text-xs text-[var(--sidebar-text)] border border-[var(--editor-border)] rounded-lg bg-[var(--editor-surface)]" style={{ minHeight: 144 }}>{t('settings.selectToPreview')}</div>}
                 {selected && deleteOpen && (
                   <div
                     className="mt-2 rounded-lg border border-red-400/50 p-2.5"
@@ -1458,7 +1523,7 @@ function SkillsSettings() {
   const [editing, setEditing] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [draft, setDraft] = useState<SkillDraft>({
-    id: '', name: '', summary: '', description: '', needsDoc: false, icon: DEFAULT_SKILL_ICON,
+    id: '', name: '', summary: '', description: '', needsDoc: false, delivery: 'chat', icon: DEFAULT_SKILL_ICON,
   })
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -1506,7 +1571,7 @@ function SkillsSettings() {
     setEditingId(null)
     setSelectedId(null)
     setContent('')
-    setDraft({ id: '', name: '', summary: '', description: '', needsDoc: false, icon: DEFAULT_SKILL_ICON })
+    setDraft({ id: '', name: '', summary: '', description: '', needsDoc: false, delivery: 'chat', icon: DEFAULT_SKILL_ICON })
     setError(null)
     setDeleteOpen(false)
   }
@@ -1521,6 +1586,7 @@ function SkillsSettings() {
       summary: selected.summary,
       description: selected.description,
       needsDoc: selected.needsDoc === true,
+      delivery: selected.delivery === 'inline' ? 'inline' : 'chat',
       icon: resolveSkillIcon(selected),
     })
     setError(null)
@@ -1583,9 +1649,9 @@ function SkillsSettings() {
   }
 
   return (
-    <div className="settings-content-scroll">
-      <div className="space-y-4">
-        <Section title={t('settings.skills')}>
+    <div className="settings-content-scroll flex flex-col min-h-0">
+      <div className="space-y-4 flex-1 flex flex-col min-h-0">
+        <Section title={t('settings.skills')} fill={!editing}>
           <div className="flex items-center justify-between pb-2">
             <p className="text-[0.6875rem] text-[var(--sidebar-text)]">{t('settings.skillHint')}</p>
             <button onClick={beginNew} className="text-[0.6875rem] text-[var(--editor-accent)] hover:underline">
@@ -1669,6 +1735,41 @@ function SkillsSettings() {
                 />
                 {t('settings.skillNeedsDoc')}
               </label>
+              <div>
+                <label id="skill-delivery-label" className="block text-[0.6875rem] text-[var(--sidebar-text)] mb-1">{t('settings.skillDelivery')}</label>
+                <div
+                  role="radiogroup"
+                  aria-labelledby="skill-delivery-label"
+                  className="flex gap-0.5 rounded-lg border border-[var(--editor-border)] bg-[var(--editor-surface)] p-0.5"
+                >
+                  {([
+                    { value: 'chat' as const, icon: MessageSquarePlus, label: t('settings.skillDeliveryChat'), hint: t('settings.skillDeliveryChatHint') },
+                    { value: 'inline' as const, icon: TextCursorInput, label: t('settings.skillDeliveryInline'), hint: t('settings.skillDeliveryInlineHint') },
+                  ]).map(({ value, icon: Icon, label, hint }) => {
+                    const active = (draft.delivery ?? 'chat') === value
+                    return (
+                      <button
+                        key={value}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        onClick={() => setDraft({ ...draft, delivery: value })}
+                        className={`flex flex-1 min-w-0 flex-col gap-0.5 rounded-md px-2.5 py-1.5 text-left transition-colors ${
+                          active
+                            ? 'bg-[var(--editor-accent)] text-[var(--on-accent)]'
+                            : 'text-[var(--sidebar-text)] hover:bg-[var(--editor-hover)] hover:text-[var(--editor-text)]'
+                        }`}
+                      >
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          <Icon size={13} className="shrink-0" />
+                          <span className="text-[0.75rem] leading-tight">{label}</span>
+                        </span>
+                        <span className={`pl-[19px] text-[0.625rem] leading-tight ${active ? 'text-[var(--on-accent)]/75' : 'opacity-80'}`}>{hint}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
 
               <div>
                 <label className="block text-[0.6875rem] text-[var(--sidebar-text)] mb-1">{t('settings.skillContent')}</label>
@@ -1696,8 +1797,8 @@ function SkillsSettings() {
               </div>
             </div>
           ) : (
-            <div className="flex gap-3">
-              <div className="w-56 border border-[var(--editor-border)] rounded-lg overflow-hidden bg-[var(--editor-surface)]" style={{ maxHeight: '320px', overflowY: 'auto' }}>
+            <div className="flex gap-3 flex-1 min-h-0" style={{ minHeight: 260 }}>
+              <div className="w-56 border border-[var(--editor-border)] rounded-lg overflow-y-auto bg-[var(--editor-surface)]">
                 {(manifest?.skills ?? []).map((skill) => (
                   <button
                     key={skill.id}
@@ -1716,7 +1817,7 @@ function SkillsSettings() {
                 )}
               </div>
 
-              <div className="flex-1 flex flex-col min-w-0">
+              <div className="flex-1 flex flex-col min-w-0 min-h-0">
                 {selected && (
                   <div className="flex items-center justify-end gap-1 mb-1 -mt-1">
                     <button onClick={beginEdit} className="text-[0.6875rem] text-[var(--editor-accent)] hover:underline px-2 py-1">{t('settings.edit')}</button>
@@ -1738,10 +1839,10 @@ function SkillsSettings() {
                       {selected.summary && <p className="text-[0.6875rem] text-[var(--sidebar-text)] mt-0.5">{selected.summary}</p>}
                       {selected.description && <p className="text-[0.6875rem] text-[var(--sidebar-text)] mt-1 whitespace-pre-wrap">{selected.description}</p>}
                     </div>
-                    <MarkdownEditPreview value={content} readOnly minHeight={240} />
+                    <MarkdownEditPreview value={content} readOnly fill />
                   </>
                 ) : (
-                  <div className="flex items-center justify-center h-36 text-xs text-[var(--sidebar-text)] border border-[var(--editor-border)] rounded-lg bg-[var(--editor-surface)]">{t('settings.selectSkillToEdit')}</div>
+                  <div className="flex-1 flex items-center justify-center text-xs text-[var(--sidebar-text)] border border-[var(--editor-border)] rounded-lg bg-[var(--editor-surface)]" style={{ minHeight: 144 }}>{t('settings.selectSkillToEdit')}</div>
                 )}
 
                 {selected && deleteOpen && (
@@ -1795,6 +1896,10 @@ function SelectionAssistantSettings() {
   const [skills, setSkills] = useState<AiSkill[]>([])
   const [editingLabelId, setEditingLabelId] = useState<string | null>(null)
   const [addTab, setAddTab] = useState<'system' | 'skills'>('skills')
+  const [panelTab, setPanelTab] = useState<'actions' | 'formats'>(() =>
+    useSettingsStore.getState().selectionBarMode === 'format' ? 'formats' : 'actions')
+  const selectionBarMode = useSettingsStore((s) => s.selectionBarMode)
+  const selectionFormats = useSettingsStore((s) => s.selectionFormats)
 
   useEffect(() => {
     let alive = true
@@ -1820,8 +1925,17 @@ function SelectionAssistantSettings() {
     [actions, skills, systemLabels],
   )
   const previewItems = items.filter((item) => !item.missingSkill)
+  const formatPreview = useMemo(() => enabledSelectionFormats(selectionFormats), [selectionFormats])
 
   const updateActions = (next: SelectionActionConfig[]) => setField('selectionActions', next)
+  const updateFormats = (next: SelectionFormatConfig[]) => setField('selectionFormats', next)
+
+  const toggleFormat = (id: SelectionFormatId, enabled: boolean) => {
+    updateFormats(setSelectionFormatEnabled(selectionFormats, id, enabled))
+  }
+  const resetFormats = () => {
+    updateFormats(DEFAULT_SELECTION_FORMATS.map((f) => ({ ...f })))
+  }
 
   const defaultLabel = (action: SelectionActionConfig): string => {
     if (action.type === 'skill') {
@@ -1866,24 +1980,74 @@ function SelectionAssistantSettings() {
   return (
     <div className="settings-content-scroll">
       <div className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-5 pt-4">
+          <div className="flex overflow-hidden rounded-lg border border-[var(--editor-border)]">
+            {(['actions', 'formats'] as const).map((tab) => (
+              <button
+                key={tab}
+                onClick={() => setPanelTab(tab)}
+                className={`px-3 py-1.5 text-[0.6875rem] transition-colors ${
+                  panelTab === tab
+                    ? 'bg-[var(--editor-accent)] text-[var(--on-accent)]'
+                    : 'text-[var(--sidebar-text)] hover:bg-[var(--editor-hover)]'
+                }`}
+              >
+                {tab === 'actions' ? t('settings.selectionTabActions') : t('settings.selectionTabFormats')}
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-[0.6875rem] text-[var(--sidebar-text)]">{t('settings.selectionBarMode')}</span>
+            <div className="flex overflow-hidden rounded-lg border border-[var(--editor-border)]">
+              {(['actions', 'format'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  onClick={() => {
+                    setField('selectionBarMode', mode)
+                    // 预览与正在编辑的列表一起切到对应栏，点击后立刻能看到效果
+                    setPanelTab(mode === 'format' ? 'formats' : 'actions')
+                  }}
+                  className={`px-2.5 py-1 text-[0.6875rem] transition-colors ${
+                    selectionBarMode === mode
+                      ? 'bg-[var(--editor-accent)] text-[var(--on-accent)]'
+                      : 'text-[var(--sidebar-text)] hover:bg-[var(--editor-hover)]'
+                  }`}
+                >
+                  {mode === 'actions' ? t('settings.selectionModeActions') : t('settings.selectionModeFormats')}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
         <Section title={t('settings.selectionPreview')}>
           <div
             className="rounded-lg border border-[var(--editor-border)] px-3 py-4"
             style={{ background: 'var(--editor-bg)' }}
           >
-            {previewItems.length > 0 ? (
-              <div className="flex justify-center overflow-x-auto py-1">
-                <SelectionToolbarView items={previewItems} interactive={false} />
-              </div>
+            {panelTab === 'actions' ? (
+              previewItems.length > 0 ? (
+                <div className="flex justify-center overflow-x-auto py-1">
+                  <SelectionToolbarView items={previewItems} interactive={false} />
+                </div>
+              ) : (
+                <p className="text-center text-[0.75rem] text-[var(--sidebar-text)]">{t('settings.selectionEmpty')}</p>
+              )
             ) : (
-              <p className="text-center text-[0.75rem] text-[var(--sidebar-text)]">{t('settings.selectionEmpty')}</p>
+              <div className="flex justify-center overflow-x-auto py-1">
+                <SelectionToolbarView mode="format" items={[]} formats={formatPreview} interactive={false} />
+              </div>
             )}
             <p className="mt-2 text-center text-[0.6875rem] text-[var(--sidebar-text)]">
               {t('settings.selectionPreviewHint')}
             </p>
+            <p className="mt-1 text-center text-[0.6875rem] text-[var(--sidebar-text)]">
+              {t('settings.selectionSwitchHint')}
+            </p>
           </div>
         </Section>
 
+        {panelTab === 'actions' ? (
         <div className="flex items-start gap-4 px-5 pb-4">
           <div className="min-w-0 flex-1">
             <h3 className="settings-section-title">{t('settings.selectionFunctions')}</h3>
@@ -2054,6 +2218,65 @@ function SelectionAssistantSettings() {
             </div>
           </div>
         </div>
+        ) : (
+          <div className="px-5 pb-4">
+            <h3 className="settings-section-title">{t('settings.selectionFormats')}</h3>
+            <p className="pb-2 text-[0.6875rem] text-[var(--sidebar-text)]">{t('settings.selectionFormatsHint')}</p>
+            <div className="space-y-1.5">
+              {selectionFormats.map((fmt, index) => {
+                const def = SELECTION_FORMAT_DEFS[fmt.id]
+                const Icon = SELECTION_FORMAT_ICONS[fmt.id]
+                const enabledCount = selectionFormats.filter((f) => f.enabled).length
+                const lastEnabled = fmt.enabled && enabledCount <= 1
+                return (
+                  <div
+                    key={fmt.id}
+                    className={`flex items-center gap-2 rounded-lg border border-[var(--editor-border)] px-2.5 py-2 ${fmt.enabled ? '' : 'opacity-60'}`}
+                    style={{ background: 'var(--editor-surface)' }}
+                  >
+                    <span className="shrink-0 text-[var(--editor-accent)]"><Icon size={14} /></span>
+                    <span className="min-w-0 flex-1 truncate text-[0.75rem] text-[var(--editor-text)]">{t(def.labelKey)}</span>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        onClick={() => toggleFormat(fmt.id, !fmt.enabled)}
+                        disabled={lastEnabled}
+                        className="p-1 rounded text-[var(--sidebar-text)] hover:bg-[var(--editor-hover)] disabled:opacity-30"
+                        title={fmt.enabled ? t('settings.selectionHideFormat') : t('settings.selectionShowFormat')}
+                        aria-label={fmt.enabled ? t('settings.selectionHideFormat') : t('settings.selectionShowFormat')}
+                        aria-pressed={fmt.enabled}
+                      >
+                        {fmt.enabled ? <Eye size={12} /> : <EyeOff size={12} />}
+                      </button>
+                      <button
+                        onClick={() => updateFormats(moveSelectionFormat(selectionFormats, fmt.id, -1))}
+                        disabled={index === 0}
+                        className="p-1 rounded text-[var(--sidebar-text)] hover:bg-[var(--editor-hover)] disabled:opacity-30"
+                        title={t('settings.selectionMoveUp')}
+                        aria-label={t('settings.selectionMoveUp')}
+                      >
+                        <ArrowUp size={12} />
+                      </button>
+                      <button
+                        onClick={() => updateFormats(moveSelectionFormat(selectionFormats, fmt.id, 1))}
+                        disabled={index === selectionFormats.length - 1}
+                        className="p-1 rounded text-[var(--sidebar-text)] hover:bg-[var(--editor-hover)] disabled:opacity-30"
+                        title={t('settings.selectionMoveDown')}
+                        aria-label={t('settings.selectionMoveDown')}
+                      >
+                        <ArrowDown size={12} />
+                      </button>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+            <div className="flex justify-end pt-1.5">
+              <button onClick={resetFormats} className="text-[0.6875rem] text-[var(--editor-accent)] hover:underline">
+                {t('settings.selectionRestoreFormats')}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   )
@@ -2167,15 +2390,15 @@ function PluginsSettings() {
                           </div>
                           <div className="flex-1 flex flex-col items-end gap-1.5">
                             {field.type === 'select' && field.options && (
-                              <select
+                              <SettingsSelect
                                 value={String(configs[field.key] ?? field.defaultValue)}
-                                onChange={(e) => handleConfigChange(plugin.id, field.key, e.target.value)}
-                                className="settings-select"
-                              >
-                                {field.options.map((opt) => (
-                                  <option key={opt.value} value={opt.value}>{opt.labelKey ? t(opt.labelKey) : opt.label}</option>
-                                ))}
-                              </select>
+                                onChange={(v) => handleConfigChange(plugin.id, field.key, v)}
+                                ariaLabel={field.labelKey ? t(field.labelKey) : field.label}
+                                options={field.options.map((opt) => ({
+                                  value: opt.value,
+                                  label: opt.labelKey ? t(opt.labelKey) : opt.label,
+                                }))}
+                              />
                             )}
                             {field.type === 'checkbox' && (
                               <input
@@ -2761,24 +2984,27 @@ function AISettings() {
         <div className="space-y-4">
           <Section title={t('settings.aiSectionGeneral')}>
             <Row label={t('settings.aiProvider')} hint={t('settings.aiProviderHint')}>
-              <select
+              <SettingsSelect
                 value={store.aiProvider}
-                onChange={(e) => handleProviderChange(e.target.value)}
-                className="settings-select"
-              >
-                {PROVIDERS.map((p) => <option key={p.id} value={p.id}>{p.i18nKey ? t(`settings.${p.i18nKey}`) : p.label}</option>)}
-              </select>
+                onChange={handleProviderChange}
+                ariaLabel={t('settings.aiProvider')}
+                options={PROVIDERS.map((p) => ({
+                  value: p.id,
+                  label: p.i18nKey ? t(`settings.${p.i18nKey}`) : p.label,
+                }))}
+              />
             </Row>
             {provider?.id === 'custom' && (
               <Row label={t('settings.aiProtocol')} hint={t('settings.aiProtocolHint')}>
-                <select
+                <SettingsSelect
                   value={store.aiApiFormat}
-                  onChange={(e) => store.setField('aiApiFormat', e.target.value as 'openai' | 'anthropic')}
-                  className="settings-select"
-                >
-                  <option value="openai">{t('settings.aiProtocolOpenAI')}</option>
-                  <option value="anthropic">{t('settings.aiProtocolAnthropic')}</option>
-                </select>
+                  onChange={(v) => store.setField('aiApiFormat', v as 'openai' | 'anthropic')}
+                  ariaLabel={t('settings.aiProtocol')}
+                  options={[
+                    { value: 'openai', label: t('settings.aiProtocolOpenAI') },
+                    { value: 'anthropic', label: t('settings.aiProtocolAnthropic') },
+                  ]}
+                />
               </Row>
             )}
             <Row label={t('settings.aiModel')}>
@@ -2808,16 +3034,13 @@ function AISettings() {
                   </button>
                 </div>
                 {models.length > 0 && (
-                  <select
+                  <SettingsSelect
                     value={models.includes(model) ? model : ''}
-                    onChange={(e) => handleSelectModel(e.target.value)}
-                    className="settings-select"
-                  >
-                    <option value="" disabled>{t('settings.aiSelectModel')}</option>
-                    {models.map((m) => (
-                      <option key={m} value={m}>{m}</option>
-                    ))}
-                  </select>
+                    onChange={handleSelectModel}
+                    ariaLabel={t('settings.aiModel')}
+                    placeholder={t('settings.aiSelectModel')}
+                    options={models.map((m) => ({ value: m, label: m }))}
+                  />
                 )}
                 {modelFetchMsg && (
                   <p className={`text-[0.6875rem] break-all ${modelFetchMsg.ok ? 'text-emerald-500' : 'text-red-500'}`}>
@@ -2849,33 +3072,35 @@ function AISettings() {
               />
             </Row>
             <Row label={t('settings.aiDocLimit')} hint={t('settings.aiDocLimitHint')}>
-              <select
-                value={store.aiDocLimit}
-                onChange={(e) => store.setField('aiDocLimit', Number(e.target.value))}
-                className="settings-select"
-              >
-                <option value={65536}>{t('settings.aiDocLimitK', { n: 64 })}</option>
-                <option value={131072}>{t('settings.aiDocLimitK', { n: 128 })}</option>
-                <option value={200000}>{t('settings.aiDocLimitK', { n: 200 })}</option>
-                <option value={262144}>{t('settings.aiDocLimitK', { n: 256 })}</option>
-                <option value={524288}>{t('settings.aiDocLimitK', { n: 512 })}</option>
-                <option value={0}>{t('settings.aiDocLimitNone')}</option>
-              </select>
+              <SettingsSelect
+                value={String(store.aiDocLimit)}
+                onChange={(v) => store.setField('aiDocLimit', Number(v))}
+                ariaLabel={t('settings.aiDocLimit')}
+                options={[
+                  { value: '65536', label: t('settings.aiDocLimitK', { n: 64 }) },
+                  { value: '131072', label: t('settings.aiDocLimitK', { n: 128 }) },
+                  { value: '200000', label: t('settings.aiDocLimitK', { n: 200 }) },
+                  { value: '262144', label: t('settings.aiDocLimitK', { n: 256 }) },
+                  { value: '524288', label: t('settings.aiDocLimitK', { n: 512 }) },
+                  { value: '0', label: t('settings.aiDocLimitNone') },
+                ]}
+              />
             </Row>
             <Row label={t('settings.aiContextTurns')} hint={t('settings.aiContextTurnsHint')}>
-              <select
-                value={store.aiContextTurns}
-                onChange={(e) => store.setField('aiContextTurns', Number(e.target.value))}
-                className="settings-select"
-              >
-                <option value={0}>{t('settings.aiContextTurnsNone')}</option>
-                <option value={1}>{t('settings.aiContextTurnsN', { n: 1 })}</option>
-                <option value={2}>{t('settings.aiContextTurnsN', { n: 2 })}</option>
-                <option value={3}>{t('settings.aiContextTurnsN', { n: 3 })}</option>
-                <option value={5}>{t('settings.aiContextTurnsN', { n: 5 })}</option>
-                <option value={10}>{t('settings.aiContextTurnsN', { n: 10 })}</option>
-                <option value={20}>{t('settings.aiContextTurnsN', { n: 20 })}</option>
-              </select>
+              <SettingsSelect
+                value={String(store.aiContextTurns)}
+                onChange={(v) => store.setField('aiContextTurns', Number(v))}
+                ariaLabel={t('settings.aiContextTurns')}
+                options={[
+                  { value: '0', label: t('settings.aiContextTurnsNone') },
+                  { value: '1', label: t('settings.aiContextTurnsN', { n: 1 }) },
+                  { value: '2', label: t('settings.aiContextTurnsN', { n: 2 }) },
+                  { value: '3', label: t('settings.aiContextTurnsN', { n: 3 }) },
+                  { value: '5', label: t('settings.aiContextTurnsN', { n: 5 }) },
+                  { value: '10', label: t('settings.aiContextTurnsN', { n: 10 }) },
+                  { value: '20', label: t('settings.aiContextTurnsN', { n: 20 }) },
+                ]}
+              />
             </Row>
           </Section>
 
@@ -3209,7 +3434,8 @@ export default function SettingsModal({ isOpen, onClose, defaultTab }: SettingsM
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
+    // z 压过文档内 AI 浮层（2147483600）：设置打开时它必须在最前
+    <div className="fixed inset-0 z-[2147483647] flex items-center justify-center">
       <div className="absolute inset-0 backdrop-blur-sm" style={{ background: 'var(--overlay-bg)' }} onClick={onClose} />
       <div className="settings-modal-container">
         <div className="settings-modal-header">

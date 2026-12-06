@@ -1,228 +1,186 @@
-/* ═══════════════════════════════════════════════════════════════
-   薄荷冰沙 (Mint Frappe) — YiziMarkdown 实验主题
-
-   设计理念：清爽薄荷绿为主调，奶白底色，圆润边角，
-   整体像一杯薄荷奶昔——凉而不冷、甜而不腻。
-   代码块用薄荷奶底色，引用块有薄荷糖般的半透明质感。
-   ═══════════════════════════════════════ */
+/* 薄荷冰沙 — 冷薄荷青绿，清凉通透（令牌化主题：颜色走令牌，选择器只留结构性装饰） */
 
 :root.theme-mint {
-  --editor-bg: #f5fbf8;
-  --editor-text: #1a3a2a;
-  --editor-accent: #10b981;
-  --sel-toolbar-text: #1a3a2a;
-  --sel-toolbar-border: #c6eee0;
-  --sel-toolbar-hover: #d0f0e0;
-  --sel-toolbar-accent: #10b981;
-  --editor-border: #c6eee0;
+  --editor-bg: #F2FAFB;
+  --editor-text: #132522;
+  --editor-accent: #0E7884;
+  --editor-border: #C9E8EA;
   --toc-bg: color-mix(in srgb, var(--editor-surface) 55%, transparent);
   --toc-border: 1px solid var(--editor-border);
-  --editor-surface: #e8f8f0;
-  --editor-hover: #d0f0e0;  --editor-selection-bg: rgba(16, 185, 129, 0.2);
-  --editor-cursor: #10b981;
-  --editor-h1: #059669;
-  --editor-h2: #078d63;
-  --editor-h3: #09845c;
-  --editor-h4: #0c7955;
-  --editor-h5: #0f6c4c;
-  --editor-h6: #125f43;
-  --sidebar-bg: #e8f8f0;
-  --sidebar-text: #34d399;
-  --sel-toolbar-bg: #f5fbf8;
-  --statusbar-bg: #10b981;
+  --editor-surface: #E2F4F6;
+  --editor-hover: #D2EEF0;
+  --editor-selection-bg: color-mix(in srgb, var(--editor-accent) 20%, transparent);
+  --editor-cursor: #0E7884;
+  --editor-h1: #0e7884;
+  --editor-h2: #0f707a;
+  --editor-h3: #0f6770;
+  --editor-h4: #105d65;
+  --editor-h5: #105257;
+  --editor-h6: #114649;
+  --sidebar-bg: #E2F4F6;
+  --sidebar-text: #2F6B6F;
+  --statusbar-bg: #0E7884;
   --statusbar-text: #ffffff;
-  --font-sans: 'MiSans', 'Mi Sans', system-ui, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', 'Microsoft YaHei', 'Noto Sans SC', sans-serif;
   --font-mono: 'JetBrains Mono', 'Fira Code', Consolas, monospace;
-  --font-size-base: 16px;
-  --line-height: 1.85;
-  --paragraph-spacing: 1.4em;
   --border-radius: 8px;
+  --quote-bg: color-mix(in srgb, var(--editor-surface) 65%, transparent);
+  --quote-fg: #2F6B6F;
+  --strong-color: #132522;
+  --em-color: #4A7C7E;
+  --link-color: #0E7884;
+  --marker-color: #0E7884;
+  --inline-code-fg: #0E7884;
+  --inline-code-bg: color-mix(in srgb, var(--editor-accent) 10%, var(--editor-surface));
+  --inline-code-border: #C9E8EA;
+  --code-pre-bg: #E2F4F6;
+  --code-pre-fg: #132522;
+  --table-head-bg: color-mix(in srgb, var(--editor-accent) 8%, var(--editor-surface));
+  --table-head-fg: #132522;
+  --on-accent: #ffffff;
 }
 
 :root.theme-mint.dark {
-  --editor-bg: #0a1a14;
-  --editor-text: #b0e0d0;
-  --editor-accent: #34d399;
-  --editor-border: #1a3a2a;
+  --editor-bg: #0B1A1C;
+  --editor-text: #C9E8E6;
+  --editor-accent: #67E8F9;
+  --editor-border: #214043;
   --toc-bg: color-mix(in srgb, var(--editor-surface) 55%, transparent);
   --toc-border: 1px solid var(--editor-border);
-  --editor-surface: #0f2a1e;
-  --editor-hover: #153a2a;  --editor-selection-bg: rgba(52, 211, 153, 0.2);
-  --editor-cursor: #34d399;
-  --editor-h1: #6ee7b7;
-  --editor-h2: #75e6ba;
-  --editor-h3: #7be6bc;
-  --editor-h4: #83e5bf;
-  --editor-h5: #8ce4c3;
-  --editor-h6: #96e3c6;
-  --sidebar-bg: #081510;
-  --sidebar-text: #10b981;
-  --statusbar-bg: #0f2a1e;
-  --statusbar-text: #34d399;
+  --editor-surface: #122426;
+  --editor-hover: #183032;
+  --editor-selection-bg: color-mix(in srgb, var(--editor-accent) 30%, transparent);
+  --editor-cursor: #67E8F9;
+  --editor-h1: #67e8f9;
+  --editor-h2: #71e8f7;
+  --editor-h3: #7be8f5;
+  --editor-h4: #86e8f3;
+  --editor-h5: #94e8f0;
+  --editor-h6: #a2e8ee;
+  --sidebar-bg: #0F2022;
+  --sidebar-text: #7FB5B5;
+  --statusbar-bg: #183032;
+  --statusbar-text: #A7D9D6;
+  --font-mono: 'JetBrains Mono', 'Fira Code', Consolas, monospace;
+  --border-radius: 8px;
+  --quote-bg: color-mix(in srgb, var(--editor-surface) 65%, transparent);
+  --quote-fg: #7FB5B5;
+  --strong-color: #C9E8E6;
+  --em-color: #8FB3B0;
+  --link-color: #67E8F9;
+  --marker-color: #67E8F9;
+  --inline-code-fg: #67E8F9;
+  --inline-code-bg: color-mix(in srgb, var(--editor-accent) 10%, var(--editor-surface));
+  --inline-code-border: #214043;
+  --code-pre-bg: #122426;
+  --code-pre-fg: #C9E8E6;
+  --table-head-bg: color-mix(in srgb, var(--editor-accent) 8%, var(--editor-surface));
+  --table-head-fg: #C9E8E6;
+  --on-accent: #000000;
 }
 
-.editor-content.theme-mint h1 {
-  font-size: 2em;
-  font-weight: 700;
-  margin: 1.5em 0 0.5em;
-  letter-spacing: -0.01em;
-}
-.editor-content.theme-mint h2 {
-  font-size: 1.5em;
-  font-weight: 600;
-  margin: 1.3em 0 0.4em;
-}
-.editor-content.theme-mint h3 {
-  font-size: 1.3em;
-  font-weight: 600;
-  margin: 1.2em 0 0.3em;
-}
-.editor-content.theme-mint h4 { font-size: 1.2em; font-weight: 600; margin: 1.1em 0 0.35em; letter-spacing: 0; }
-.editor-content.theme-mint h5 { font-size: 1.1em; font-weight: 600; margin: 1em 0 0.3em; letter-spacing: 0.01em; }
-.editor-content.theme-mint h6 { font-size: 1em; font-weight: 600; margin: 0.9em 0 0.3em; letter-spacing: 0.03em; }
-.editor-content.theme-mint p {
-  margin: 0 0 var(--paragraph-spacing);
-  color: #1a3a2a;
-}
+/* 结构性装饰：仅保留无法令牌化的部分（版式 / 渐变 / 阴影 / 伪元素） */
+
+.editor-content.theme-mint h1 { font-weight: 700; letter-spacing: -0.01em }
+
+.editor-content.theme-mint h2 { margin: 1.3em 0 0.4em }
+
+.editor-content.theme-mint h3 { margin: 1.2em 0 0.3em }
+
+.editor-content.theme-mint h4 { letter-spacing: 0 }
+
+.editor-content.theme-mint p { color: var(--prose-body) }
+
 .editor-content.theme-mint blockquote {
-  border-left: 3px solid #10b981;
-  padding: 0.5em 1em;
+  border-left: 3px solid var(--quote-bar);
   margin: 0.5em 0;
-  color: #3a6a4a;
-  background: rgba(16, 185, 129, 0.06);
-  border-radius: 0 var(--border-radius) var(--border-radius) 0;
+  color: var(--quote-fg);
+  background: var(--quote-bg);
+  border-radius: var(--radius-xs);
 }
+
 .editor-content.theme-mint code {
-  font-family: var(--font-mono);
-  font-size: 0.9em;
-  background: #e8f8f0;
-  color: #059669;
-  padding: 0.2em 0.4em;
-  border-radius: 4px;
+  background: var(--inline-code-bg);
+  color: var(--inline-code-fg);
+  border-radius: var(--radius-xs);
 }
+
 .editor-content.theme-mint pre {
-  background: linear-gradient(135deg, #e8f8f0, #f0faf5);
+  background: var(--code-pre-bg);
   padding: 1em;
   border-radius: var(--border-radius);
-  margin: 1em 0;
   overflow-x: auto;
-  border: 1px solid #c6eee0;
+  border: 1px solid var(--editor-border);
 }
-.editor-content.theme-mint pre code {
-  background: none;
-  padding: 0;
-  color: #059669;
-}
+
+.editor-content.theme-mint pre code { color: var(--code-pre-fg) }
+
 .editor-content.theme-mint a {
-  color: #059669;
-  text-decoration: none;
-  border-bottom: 2px solid rgba(16, 185, 129, 0.4);
-  border-radius: 2px;
+  color: var(--link-color);
+  border-bottom: 2px solid var(--link-color);
+  border-radius: var(--radius-xs);
   transition: all 0.2s;
 }
+
 .editor-content.theme-mint a:hover {
-  background: rgba(16, 185, 129, 0.08);
-  border-bottom-color: #10b981;
+  background: color-mix(in srgb, var(--editor-accent) 8%, transparent);
+  border-bottom-color: var(--link-color);
 }
-.editor-content.theme-mint img {
-  max-width: 100%;
-  border-radius: var(--border-radius);
-  margin: 1em 0;
-  border: 2px solid #c6eee0;
-}
-.editor-content.theme-mint table {
-  width: 100%;
-  border-collapse: collapse;
-  margin: 1em 0;
-  border-radius: var(--border-radius);
-  overflow: hidden;
-}
-.editor-content.theme-mint th, .editor-content.theme-mint td {
-  padding: 0.6em 1em;
-  border: 1px solid #c6eee0;
-  text-align: left;
-  color: #1a3a2a;
-}
-.editor-content.theme-mint th {
-  background: #e8f8f0;
-  font-weight: 600;
-  color: #059669;
-}
+
+.editor-content.theme-mint img { border-radius: var(--border-radius); margin: 1em 0 }
+
+.editor-content.theme-mint table { border-radius: var(--border-radius); overflow: hidden; border: 1px solid var(--table-border); border-collapse: separate; border-spacing: 0; }
+
+.editor-content.theme-mint th, .editor-content.theme-mint td { padding: 0.6em 1em; border: 0; border-color: var(--table-border); border-bottom: 1px solid var(--table-border); border-right: 1px solid var(--table-border); text-align: left;  }
+
+.editor-content.theme-mint th { background: var(--table-head-bg); color: var(--table-head-fg) }
+
+/* 外圈圆角由 table 负责：最后一列不画右边线、最后一行不画底边线，避免与圆角边框重叠 */
+.editor-content.theme-mint th:last-child, .editor-content.theme-mint td:last-child { border-right: 0 }
+.editor-content.theme-mint tr:last-child td { border-bottom: 0 }
+
 .editor-content.theme-mint hr {
   border: none;
   height: 2px;
-  margin: 2em 0;
-  background: linear-gradient(90deg, transparent, #c6eee0, #10b981, #c6eee0, transparent);
-  border-radius: 1px;
-}
-.editor-content.theme-mint ul, .editor-content.theme-mint ol {
-  padding-left: 2em;
-  margin: 0.5em 0;
-}
-.editor-content.theme-mint li {
-  margin: 0.3em 0;
-  color: #1a3a2a;
-}
-.editor-content.theme-mint li::marker { color: #10b981; }
-.editor-content.theme-mint strong { color: #059669; }
-.editor-content.theme-mint em { color: #34d399; font-style: italic; }
-
-.editor-content.theme-mint {
-  max-width: 800px;
-  margin: 0 auto;
-  padding: 2em;
-  color: var(--editor-text);
+  background: linear-gradient(90deg, transparent, #c6eee0, var(--editor-accent), #c6eee0, transparent);
+  border-radius: var(--radius-xs);
 }
 
-/* ── 深色模式完整覆盖 ────────────────────────────────────────── */
-.dark .editor-content.theme-mint h1 {
-}
-.dark .editor-content.theme-mint h2 {
-}
-.dark .editor-content.theme-mint h3 {
-}
-.dark .editor-content.theme-mint p {
-  color: #b0e0d0;
-}
-.dark .editor-content.theme-mint li {
-  color: #b0e0d0;
-}
-.dark .editor-content.theme-mint em {
-  color: #34d399;
-}
-.dark .editor-content.theme-mint strong {
-  color: #d0f0e0;
-}
-.dark .editor-content.theme-mint blockquote {
-  color: #80d4b0;
-  border-left-color: #34d399;
-}
+.editor-content.theme-mint ul, .editor-content.theme-mint ol { padding-left: 2em; margin: 0.5em 0 }
+
+.editor-content.theme-mint li { color: var(--prose-body) }
+
+.editor-content.theme-mint li::marker { color: var(--marker-color) }
+
+.editor-content.theme-mint strong { color: var(--strong-color) }
+
+.editor-content.theme-mint em { color: var(--em-color); font-style: italic }
+
+.editor-content.theme-mint { padding: 2em }
+
+.dark .editor-content.theme-mint p { color: var(--prose-body) }
+
+.dark .editor-content.theme-mint li { color: var(--prose-body) }
+
+.dark .editor-content.theme-mint em { color: var(--em-color) }
+
+.dark .editor-content.theme-mint strong { color: var(--strong-color) }
+
+.dark .editor-content.theme-mint blockquote { color: var(--quote-fg); border-left-color: var(--quote-bar) }
+
 .dark .editor-content.theme-mint code {
-  color: #34d399;
-  background: rgba(52, 211, 153, 0.1);
-  border-color: rgba(52, 211, 153, 0.2);
+  color: var(--inline-code-fg);
+  background: var(--inline-code-bg);
+  border-color: var(--inline-code-border);
 }
-.dark .editor-content.theme-mint pre {
-  background: rgba(10, 26, 20, 0.8);
-  border-color: #1a3a2a;
-}
-.dark .editor-content.theme-mint pre code {
-  color: #6ee7b7;
-  background: none;
-  border: none;
-}
-.dark .editor-content.theme-mint a {
-  color: #34d399;
-  border-bottom-color: rgba(52, 211, 153, 0.3);
-}
-.dark .editor-content.theme-mint th {
-  color: #b0e0d0;
-  background: rgba(52, 211, 153, 0.08);
-}
-.dark .editor-content.theme-mint td {
-  color: #b0e0d0;
-  border-color: #1a3a2a;
-}
-.dark .editor-content.theme-mint hr {
-  border-top-color: #1a3a2a;
-}
+
+.dark .editor-content.theme-mint pre { background: var(--code-pre-bg); border-color: var(--editor-border) }
+
+.dark .editor-content.theme-mint pre code { color: var(--code-pre-fg); border: none }
+
+.dark .editor-content.theme-mint a { color: var(--link-color); border-bottom-color: var(--link-color) }
+
+.dark .editor-content.theme-mint th { color: var(--table-head-fg); background: var(--table-head-bg) }
+
+.dark .editor-content.theme-mint td { color: var(--prose-body); border-color: var(--table-border) }
+
+.dark .editor-content.theme-mint hr { border-top-color: var(--hr-color) }

@@ -18,11 +18,14 @@
   --editor-cursor: #0066cc;
   --sidebar-bg: #fafafa;
   --sidebar-text: #666666;
-  --sel-toolbar-bg: #ffffff;
-  --sel-toolbar-text: #333333;
-  --sel-toolbar-border: #e5e5e5;
-  --sel-toolbar-hover: rgba(0, 0, 0, 0.03);
-  --sel-toolbar-accent: #0066cc;
+  /* 划词助手浮动工具栏 / 文档内 AI 浮层：跟随主题（与主界面共用同一套令牌）。
+     以前这里是写死的亮色，暗色主题下也固定为白底蓝字；现在背景/文字/描边/强调色
+     全部派生自 --editor-*，换主题时图标、已应用格式与 AI 面板按钮一起变色。 */
+  --sel-toolbar-bg: var(--editor-bg);
+  --sel-toolbar-text: var(--editor-text);
+  --sel-toolbar-border: var(--editor-border);
+  --sel-toolbar-hover: var(--editor-hover);
+  --sel-toolbar-accent: var(--editor-accent);
   --statusbar-bg: #f5f5f5;
   --statusbar-text: #888888;
   --font-sans: 'MiSans', 'Mi Sans', system-ui, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', 'Microsoft YaHei', 'Noto Sans SC', sans-serif;
@@ -149,24 +152,24 @@
   /* ===== 代码 / 语法高亮令牌 =====
      分两类，默认值的取法不同，目的是让"预览代码块"与"实时编辑"两套配色首次统一、
      且改造前后各自都不回退：
-       · 语法 token（keyword/string/…）默认取 highlight.js github 主题的调色板 ——
-         预览区代码块原本就是这个配色，取它 = 零变化；实时编辑里的代码因此从
-         "强调色单色"升级为真正的语法配色。
+       · 语法 token（keyword/string/…）默认取 highlight.js github 主题的调色板并整体加深到
+         4.5:1 以上 —— 预览区代码块沿用原有色相，实时编辑里的代码从"强调色单色"
+         升级为真正的语法配色；浅色底（含各主题的米白/淡蓝）上也能读清。
        · markdown 角色 token（heading/link/strong/quote/inline）默认保持原来的
          强调色/正文色 —— 实时编辑的正文视图零变化。
      主题只要覆盖这一套，预览与实时编辑的代码配色会同时跟着变。 */
-  --code-keyword: #d73a49;
-  --code-type: #d73a49;
-  --code-string: #032f62;
-  --code-number: #005cc5;
-  --code-constant: #005cc5;
-  --code-builtin: #e36209;
+  --code-keyword: #b31d28;
+  --code-type: #b31d28;
+  --code-string: #0a3069;
+  --code-number: #044289;
+  --code-constant: #044289;
+  --code-builtin: #8a3b00;
   --code-function: #6f42c1;
-  --code-tag: #22863a;
-  --code-comment: #6a737d;
-  --code-variable: #005cc5;
-  --code-attr: #005cc5;
-  --code-operator: #005cc5;
+  --code-tag: #0b6b32;
+  --code-comment: #4d565f;
+  --code-variable: #044289;
+  --code-attr: #044289;
+  --code-operator: #044289;
   --code-punct: var(--editor-text);
   /* markdown 角色：维持原状 */
   --code-heading: var(--editor-accent);
@@ -180,7 +183,7 @@
   --code-inline-bg: color-mix(in srgb, var(--editor-text) 10%, var(--editor-surface));
   --code-block-bg: color-mix(in srgb, var(--editor-text) 5%, var(--editor-surface));
   --code-selection-bg: rgba(0, 0, 0, 0.1);
-  --code-active-line: rgba(0, 0, 0, 0.03);
+  --code-active-line: rgba(0, 0, 0, 0.06);
   --code-search-match: rgba(255, 213, 0, 0.3);
   --code-search-match-border: rgba(255, 213, 0, 0.6);
   --code-search-active: rgba(255, 150, 0, 0.4);
@@ -191,6 +194,16 @@
      这里插一层令牌：prose 变量改指向这些令牌 ⇒ 主题只给值就能定制预览外观，不必写选择器。
      --editor-h1..h6 逐级接到 --h1-color..--h6-color：主题声明六级标题色后，
      预览、阅读模式与幻灯片共用同一套阶梯；缺失时逐级回退，保证旧自定义主题仍可用。 */
+  /* 六级标题色默认 = 正文色；主题按色阶覆盖（check-themes 要求六个齐全） */
+  --editor-h1: var(--editor-text);
+  --editor-h2: var(--editor-text);
+  --editor-h3: var(--editor-text);
+  --editor-h4: var(--editor-text);
+  --editor-h5: var(--editor-text);
+  --editor-h6: var(--editor-text);
+  /* 段落间距：主题可覆盖；缺失时也必须给默认值，否则主题的
+     `margin: 0 0 var(--paragraph-spacing)` 会整条声明失效、段落间距塌成 0 */
+  --paragraph-spacing: 1.5em;
   --h1-color: var(--editor-h1, var(--editor-text));
   --h2-color: var(--editor-h2, var(--h1-color));
   --h3-color: var(--editor-h3, var(--h2-color));
@@ -198,16 +211,21 @@
   --h5-color: var(--editor-h5, var(--h4-color));
   --h6-color: var(--editor-h6, var(--h5-color));
   --link-color: var(--editor-accent);
+  --prose-body: var(--editor-text);
   --strong-color: var(--editor-text);
+  --em-color: var(--editor-text);
+  --marker-color: var(--sidebar-text);
   --quote-fg: var(--editor-text);
   --quote-bar: var(--editor-accent);
   --quote-bg: transparent;
   --inline-code-fg: var(--editor-text);
   --inline-code-bg: var(--editor-surface);
+  --inline-code-border: var(--editor-border);
   --code-pre-bg: var(--editor-surface);
   --hr-color: var(--editor-border);
   --table-border: var(--editor-border);
   --table-head-bg: var(--editor-surface);
+  --table-head-fg: var(--editor-text);
 
   /* ===== [toc] 目录块 =====
      全局默认**不带**边框与背景；预设主题按自己的调性声明 --toc-bg / --toc-border
@@ -272,6 +290,11 @@
   --statusbar-sheen-image: none;
   --statusbar-sheen-size: 200% 100%;
   --statusbar-sheen-anim: none;
+
+  /* 实时模式页面工作区：页面本体用 editor-bg，四周是随主题派生的工作区底色 */
+  --live-workspace-bg: color-mix(in srgb, var(--editor-text) 7%, var(--editor-bg));
+  --live-page-border: color-mix(in srgb, var(--editor-border) 85%, transparent);
+  --live-page-shadow: 0 1px 3px rgba(0, 0, 0, 0.08), 0 14px 36px rgba(0, 0, 0, 0.08);
 }
 
 /* 暗色主题 */
@@ -290,9 +313,55 @@
   --statusbar-bg: #007acc;
   --statusbar-text: #ffffff;
 
+  /* 暗色语法色板：默认值取 GitHub Dark 的配色。
+     浅色默认（--code-* 在 :root 里）是 GitHub Light 的调色板，深底上字符串只有
+     1.3–1.6:1，等于看不见。这里给整套暗色兜底，未覆盖代码色的主题也能读；
+     主题要品牌色再在 :root.theme-x.dark 覆盖。
+     对比度（在 #1e1e1e 上）均 ≥ 4.5:1（comment 4.9 / string 10.2 / tag 10.7）。 */
+  --code-keyword: #ff7b72;
+  --code-type: #ff7b72;
+  --code-string: #a5d6ff;
+  --code-number: #79c0ff;
+  --code-constant: #79c0ff;
+  --code-builtin: #ffa657;
+  --code-function: #d2a8ff;
+  --code-tag: #7ee787;
+  --code-comment: #8b949e;
+  --code-variable: #79c0ff;
+  --code-attr: #79c0ff;
+  --code-operator: #79c0ff;
+  --code-punct: var(--editor-text);
+
   /* 代码区在暗色下需要更亮的选中/活动行底色（原本是组件里按 isDark 分支写死的） */
   --code-selection-bg: rgba(255, 255, 255, 0.15);
-  --code-active-line: rgba(255, 255, 255, 0.05);
+  --code-active-line: rgba(255, 255, 255, 0.08);
+
+  --live-workspace-bg: color-mix(in srgb, #000 42%, var(--editor-bg));
+  --live-page-border: color-mix(in srgb, var(--editor-text) 14%, transparent);
+  --live-page-shadow: 0 1px 3px rgba(0, 0, 0, 0.35), 0 18px 44px rgba(0, 0, 0, 0.45);
+}
+
+/* ---- 不支持 color-mix() 的引擎兜底（macOS 12 的 WKWebView 实测是 WebKit 15.6）----
+   这些 token 的值是 color-mix()，宿主属性写成 `background: var(--token)`。
+   旧引擎里 token 本身能存，但**代入后无效**，按 CSS 变量规范该属性会被重置为初始值
+   （transparent / 无边框），于是「页面工作区」底色、纸张边框、行内代码与代码块底色
+   全部消失。只能整块换成等效 rgba —— 不能用「先一条 rgba、再一条 color-mix」的层叠兜底，
+   带 var() 的 color-mix 是「计算后无效」，会把前面的兜底一起吃掉。 */
+@supports not (color: color-mix(in srgb, red 10%, blue)) {
+  :root {
+    --code-inline-bg: rgba(128, 128, 128, 0.14);
+    --code-block-bg: rgba(128, 128, 128, 0.075);
+    /* 工作区：浅色主题下比纸张略深 */
+    --live-workspace-bg: rgba(128, 128, 128, 0.10);
+    --live-page-border: rgba(128, 128, 128, 0.35);
+  }
+  .dark {
+    --code-inline-bg: rgba(255, 255, 255, 0.12);
+    --code-block-bg: rgba(255, 255, 255, 0.06);
+    /* 工作区：暗色主题下把四周压深，纸张（--editor-bg）才浮得起来 */
+    --live-workspace-bg: rgba(0, 0, 0, 0.42);
+    --live-page-border: rgba(255, 255, 255, 0.14);
+  }
 }
 
 /* ===== 基础样式 ===== */
@@ -474,10 +543,23 @@ a {
   user-select: none;
   vertical-align: middle;
   cursor: default;
+  /* 胶囊永不内部换行：.ai-chat-editor 是 white-space: pre-wrap，选中文本里的换行
+     会把胶囊撑成多行（首行短的选段最明显）。超宽交给下面的 max-width + 省略号。 */
+  white-space: nowrap;
+  flex-wrap: nowrap;
+  max-width: min(100%, 240px);
+  box-sizing: border-box;
 }
 .skill-tag-icon {
   font-size: 0.95em;
   flex-shrink: 0;
+}
+/* 名称是可压缩的那一段：min-width 归零后才能把省略号显示出来 */
+.skill-tag-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .skill-tag-x {
   font-size: 0.85em;
@@ -611,9 +693,8 @@ a {
    而不是一收折就被 overflow:hidden 裁没（实测：grid-template-columns 实际会瞬间跳变，
    不靠它的插值，靠「延迟期间保持旧值」来撑住可见窗口）。 */
 /* ⚠️ 必须用 `.toolbar .fmt-strip`（0,2,0）而非 `.fmt-strip`（0,1,0）——
-   否则会被 `.theme-transition *`（0,1,0，源顺序更靠后）的
-   `transition: background-color...` 覆盖掉 grid-template-columns 过渡，
-   导致收折宽度瞬间跳变、级联渐隐被 overflow:hidden 裁没（真实 bug）。 */
+   避免被任何更靠后的通配 transition（历史上曾有过 `.theme-transition *`）覆盖掉
+   grid-template-columns 过渡，导致收折宽度瞬间跳变、级联渐隐被 overflow:hidden 裁没。 */
 .toolbar .fmt-strip {
   display: grid;
   grid-template-columns: 0fr;
@@ -909,6 +990,37 @@ a {
   cursor: var(--cursor-arrow, default);
 }
 
+/* 实时模式「页面工作区」：只在实时模式且开关打开时命中。
+   页面画在 .cm-content 上，行号 gutter 与滚动条留在编辑区原位（工作区里）。 */
+.cm-editor-container[data-workspace='true'] {
+  background: var(--live-workspace-bg);
+}
+.cm-editor-container[data-workspace='true'] .cm-editor {
+  background: transparent;
+}
+/* 纸张页只画背景，不参与布局：正文上下各留 32px 空白（纸张内部的留白），
+   页面卡片再向内缩 32px，四周露出工作区；行号 gutter 与源码模式完全一致。 */
+.cm-editor-container[data-workspace='true'] .cm-content {
+  position: relative;
+  z-index: 0;
+  padding-top: 72px;
+  padding-bottom: 72px;
+  background: transparent;
+}
+.cm-editor-container[data-workspace='true'] .cm-content::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 32px;
+  bottom: 32px;
+  z-index: -1;
+  background: var(--editor-bg);
+  border: 1px solid var(--live-page-border);
+  border-radius: var(--border-radius, 8px);
+  pointer-events: none;
+}
+
 /* 点击涟漪：细线三圈，依次扩散（sonar 效果） */
 .editor-click-ripple {
   position: fixed;
@@ -970,10 +1082,13 @@ a {
   outline-offset: 2px;
 }
 
-/* ===== 过渡动画 ===== */
-.theme-transition * {
-  transition: background-color 0.3s ease, color 0.3s ease, border-color 0.3s ease;
-}
+/* ===== 主题切换：直接落位，不做全局颜色过渡 =====
+   以前这里有一条 `.theme-transition * { transition: background-color/color/border-color 0.3s }`。
+   换主题时几十个颜色同时插值，混出来的中间色（蓝+米白→灰、蓝+橙→褐）会被看成
+   「中间闪了另一个主题」，比直接切换更突兀。现在主题切换是原子的：先读好新 CSS，
+   再同一个同步块里换 <style> 与 theme-* 类，浏览器下一帧直接呈现新主题。
+   `.theme-transition` 类仍保留在 App 根容器上：slideshow.css 用它作为
+   「台灯免疫」的祖先选择器（.theme-transition .ys-slide 等），与换肤过渡无关。 */
 
 /* ===== 动画效果 ===== */
 @keyframes fadeIn {
@@ -1061,11 +1176,16 @@ a {
 }
 
 .editor-content p {
-  margin-bottom: 1em;
+  margin: 0 0 var(--paragraph-spacing, 1em);
   /* 预览排版跟随「预览行高」；再回退到编辑器行高。
      此前这里固定用 --line-height，导致设置里的「预览行高」在预览模式完全不生效。 */
   line-height: var(--preview-line-height, var(--line-height));
 }
+
+/* 强调 / 斜体 / 列表标记的颜色也走令牌：主题不必再写元素规则 */
+.editor-content strong { color: var(--strong-color); }
+.editor-content em { color: var(--em-color); }
+.editor-content li::marker { color: var(--marker-color); }
 
 .editor-content ul,
 .editor-content ol {
@@ -1441,7 +1561,10 @@ a {
 }
 
 .editor-content th {
-  background-color: var(--editor-surface);
+  /* 主题都用 --table-head-bg 表达表头底色；只有部分主题写了 `th { background: … }`，
+     其余主题（liquidglass / brocade 等）这个 token 就没人用、表头退回纯 surface 看不出配色。
+     这里作为统一出口：主题写了规则会以更高特异性覆盖，没写的也能拿到主题表头色。 */
+  background-color: var(--table-head-bg, var(--editor-surface));
   font-weight: 600;
 }
 
@@ -2171,12 +2294,16 @@ a {
   width: 100%;
   padding: 6px 10px;
   font-size: 0.8125rem;
+  /* 原生 select 不继承字体，自绘按钮默认也不继承；统一到界面字体栈 */
+  font-family: var(--font-ui);
+  line-height: 1.45;
   background: var(--editor-surface);
   border: 1px solid var(--editor-border);
   border-radius: var(--radius-sm);
   color: var(--editor-text);
   cursor: pointer;
   transition: border-color 0.15s;
+  appearance: none;
 }
 .settings-select:focus {
   border-color: var(--editor-accent);
@@ -2184,6 +2311,22 @@ a {
 }
 .settings-select:hover {
   border-color: var(--editor-accent);
+}
+.settings-select:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--editor-accent) 40%, transparent);
+  outline-offset: 1px;
+}
+.settings-select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+/* 自绘下拉的触发按钮：左文案 + 右箭头（列表由 SettingsSelect 渲染） */
+.settings-select-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  text-align: left;
 }
 
 .settings-input {
@@ -2268,7 +2411,7 @@ a {
   padding: 7px 18px;
   font-size: 0.8125rem;
   font-weight: 500;
-  color: #fff;
+  color: var(--on-accent);
   background: var(--editor-accent);
   border: none;
   border-radius: var(--radius-sm);
@@ -2810,7 +2953,9 @@ a {
   background: transparent;
   color: var(--editor-text);
   cursor: pointer;
-  transition: background-color 0.1s, border-color 0.1s, color 0.1s;
+  /* 同划词工具条：color 不参与过渡 —— WebKit 下 svg 的 currentColor 描边
+     不会跟随插值中的颜色，等过渡结束才重绘，图标会比文字慢一拍。 */
+  transition: background-color 0.1s, border-color 0.1s;
 }
 
 .slash-menu-grid-item:hover,
@@ -2827,16 +2972,25 @@ a {
 }
 
 .slash-menu-grid-label {
-  font-size: 0.8125rem;
+  font-size: 0.75rem; /* 与划词工具条按钮文字一致 */
   line-height: 1.2;
   white-space: nowrap;
   text-align: center;
 }
 
+/* 图标与文字的颜色继承自按钮，按钮自身只过渡背景 / 边框，颜色一次到位。
+   这里再兜一层：图标内部的 path / g 不参与 transition（防止未来新增的通配过渡
+   让描边慢半拍）。 */
+.slash-menu-grid-item svg,
+.slash-menu-grid-item svg *,
+.slash-menu-grid-item > .slash-menu-grid-label {
+  transition: none;
+}
+
 .slash-menu-empty {
   padding: 16px 14px;
   text-align: center;
-  font-size: 0.8125rem;
+  font-size: 0.75rem;
   color: var(--sidebar-text);
 }
 
@@ -3078,7 +3232,6 @@ a {
   align-items: center;
   gap: 2px;
   padding: 4px 6px;
-  color-scheme: light;
   background: var(--sel-toolbar-bg);
   border: 1px solid var(--sel-toolbar-border);
   border-radius: var(--radius-md);
@@ -3089,9 +3242,7 @@ a {
   height: auto;
   min-height: 28px;
   max-width: calc(100vw - 16px);
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: thin;
+  overflow: hidden;
   box-sizing: border-box;
   font-size: 0.75rem;
   line-height: 1;
@@ -3120,8 +3271,10 @@ a {
 .selection-toolbar-icon {
   width: 16px;
   height: 16px;
+  flex: 0 0 16px;
+  object-fit: contain;
+  display: block;
   border-radius: 3px;
-  flex-shrink: 0;
   margin: 0 4px 0 2px;
 }
 .selection-toolbar-divider {
@@ -3131,11 +3284,33 @@ a {
   flex-shrink: 0;
   margin: 0 4px;
 }
+
+/* 右侧的「工具条 ↔ 格式条」切换：与左侧星芒同为强调色，靠分隔线区分入口 */
+.selection-toolbar-mode-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 22px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--sel-toolbar-accent);
+  cursor: pointer;
+  transition: background 0.12s;
+}
+.selection-toolbar-mode-btn:hover {
+  background: var(--sel-toolbar-hover);
+  color: var(--sel-toolbar-accent);
+}
 .selection-toolbar-btn {
   display: flex;
   align-items: center;
   gap: 3px;
-  padding: 3px 7px;
+  height: 24px;
+  padding: 0 7px;
   border: none;
   border-radius: 5px;
   background: transparent;
@@ -3143,15 +3318,192 @@ a {
   font-size: 0.75rem;
   line-height: 1;
   cursor: pointer;
-  transition: background 0.12s, color 0.12s;
+  /* 只过渡背景：color 一走过渡，WebKit 下 svg 的 currentColor 描边要等到
+     过渡结束才重绘，图标会比文字慢一拍。颜色直接切换反而更跟手。 */
+  transition: background 0.12s;
   white-space: nowrap;
 }
 .selection-toolbar-btn:hover {
   background: var(--sel-toolbar-hover);
   color: var(--sel-toolbar-accent);
 }
-.selection-toolbar-btn svg {
+.selection-toolbar-btn svg,
+.selection-format-btn svg {
   flex-shrink: 0;
+  transition: none;
+}
+
+/* 星芒入口：固定在最左，点击进入文档内 AI（工具条 / 格式条的切换按钮在浮栏最右端）。
+   不额外加边框/描边：图标本身就是入口，外框会把 16px 的图压得很拥挤。 */
+.selection-toolbar-brand {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+}
+.selection-toolbar-icon-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 22px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  cursor: pointer;
+}
+.selection-toolbar-icon-btn:hover {
+  background: var(--sel-toolbar-hover);
+}
+.selection-toolbar-icon-btn:active {
+  background: var(--sel-toolbar-hover);
+}
+
+/* 星芒入口 = 文档内 AI（SVG）：主星 / 小星分别做动效。
+   所有位移都在 16px 图标内部完成，不向外扩散，紧凑浮栏里不会挤到相邻按钮。 */
+.selection-toolbar-icon-btn {
+  color: var(--sel-toolbar-accent);
+}
+.selection-toolbar-icon {
+  color: var(--sel-toolbar-accent);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+/* 悬停：整颗星轻微放大并旋转，和子元素的动画互不干扰 */
+.selection-toolbar-icon-btn:hover .selection-toolbar-icon {
+  transform: scale(1.12) rotate(12deg);
+}
+.selection-ai-main,
+.selection-ai-sm {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.selection-ai-sm { opacity: 0.72; }
+/* 出现：主星弹入，小星延迟点亮（一次性） */
+.selection-toolbar-icon-btn .selection-ai-main {
+  animation: selection-ai-in-main 460ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.selection-toolbar-icon-btn .selection-ai-sm {
+  animation:
+    selection-ai-in-sm 480ms 110ms cubic-bezier(0.22, 1, 0.36, 1) both,
+    selection-ai-twinkle 6s 1.8s ease-in-out infinite;
+}
+@keyframes selection-ai-in-main {
+  0%   { opacity: 0; transform: scale(0.62) rotate(-16deg); }
+  100% { opacity: 1; transform: scale(1) rotate(0deg); }
+}
+@keyframes selection-ai-in-sm {
+  0%   { opacity: 0; transform: scale(0.2); }
+  100% { opacity: 0.72; transform: scale(1); }
+}
+/* 静置：每 6 秒小星眨一下，其余时间完全静止 */
+@keyframes selection-ai-twinkle {
+  0%, 76%, 100% { opacity: 0.72; transform: scale(1); }
+  82%           { opacity: 1;    transform: scale(1.22); }
+  90%           { opacity: 0.8;  transform: scale(0.96); }
+}
+
+/* 右侧内容单独滚动：星芒入口与分隔线不随格式条滚动 */
+.selection-toolbar-scroll {
+  display: flex;
+  align-items: center;
+  height: 24px;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+/* 切换动画期间锁住滚动：宽度收放时不应闪出横向滚动条 */
+.selection-toolbar.is-resizing .selection-toolbar-scroll {
+  overflow: hidden;
+}
+
+.selection-format-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+.selection-format-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--sel-toolbar-text);
+  cursor: pointer;
+  transition: background 0.12s;
+}
+.selection-format-btn:hover {
+  background: var(--sel-toolbar-hover);
+  color: var(--sel-toolbar-accent);
+}
+/* 已应用：只做淡淡的强调色托底 + 强调色图标（与浮层内其它 is-active 同一语言） */
+.selection-format-btn.is-active {
+  background: color-mix(in srgb, var(--sel-toolbar-accent) 10%, transparent);
+  color: var(--sel-toolbar-accent);
+}
+.selection-format-btn.is-active:hover {
+  background: color-mix(in srgb, var(--sel-toolbar-accent) 18%, transparent);
+  color: var(--sel-toolbar-accent);
+}
+.selection-toolbar-preview .selection-format-btn {
+  cursor: default;
+}
+.selection-toolbar-preview .selection-format-btn:hover {
+  background: transparent;
+  color: var(--sel-toolbar-text);
+}
+
+/* 二级菜单：portal 到 body，浮层本身 overflow 裁不到它 */
+.selection-format-menu {
+  position: fixed;
+  z-index: 2147483647;
+  box-sizing: border-box;
+  padding: 4px;
+  border: 1px solid var(--sel-toolbar-border);
+  border-radius: var(--radius-md);
+  background: var(--sel-toolbar-bg);
+  color: var(--sel-toolbar-text);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+}
+.selection-format-menu-item {
+  display: block;
+  width: 100%;
+  padding: 5px 10px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font-size: 0.75rem;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.selection-format-menu-item:hover {
+  background: var(--sel-toolbar-hover);
+  color: var(--sel-toolbar-accent);
+}
+
+/* 首次划词的一次性提示：说明「点 ✦ 让 AI 改写选区 · 点 ⇄ 切换格式条」 */
+.selection-mode-hint {
+  position: fixed;
+  z-index: 2147483647;
+  max-width: 300px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  background: var(--editor-text, #333);
+  color: var(--editor-bg, #fff);
+  font-size: 0.6875rem;
+  line-height: 1.4;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
+  pointer-events: none;
+  animation: selection-toolbar-in 0.15s ease-out;
 }
 
 /* ===== 元信息块（YAML front matter）=====
@@ -3284,6 +3636,19 @@ a {
 
 /* 熄灭后整块屏幕是一张同色纸 */
 .app-container.zen-mode { background: var(--editor-bg); }
+
+/* 实时模式的「页面工作区」在禅模式下同样消隐：只留内容，背景统一成一张纸。
+   工作区底色（.cm-editor-container 上的 --live-workspace-bg）与纸张页
+   （.cm-content::before 的底色 / 边框 / 圆角）全部压平，与上一行的 --editor-bg 同色；
+   只改背景与描边，不动 padding —— 正文位置仍然一个像素都不动。 */
+.app-container.zen-mode .cm-editor-container[data-workspace='true'] {
+  background: var(--editor-bg);
+}
+.app-container.zen-mode .cm-editor-container[data-workspace='true'] .cm-content::before {
+  background: transparent;
+  border-color: transparent;
+  border-radius: 0;
+}
 
 /* 进入时鼠标通常还停在刚点击的按钮上：hover 底色会在收折过程中变成一块"色块"。
    禅模式（且未唤回顶部）期间禁掉工具栏按钮的 hover 底色，切换过程中不再闪色块。 */
@@ -3457,6 +3822,508 @@ a {
 }
 .app-container.zen-idle .zen-anchor-float { cursor: pointer !important; }
 
+/* ===== 文档内 AI（划词改写）浮层 ===== */
+.inline-ai-panel {
+  position: fixed;
+  z-index: 2147483600;
+  width: min(560px, calc(100vw - 16px));
+  box-sizing: border-box;
+  padding: 12px 12px 10px;
+  border: 1px solid var(--sel-toolbar-border);
+  border-radius: 12px;
+  background: var(--sel-toolbar-bg);
+  color: var(--sel-toolbar-text);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18), 0 2px 8px rgba(0, 0, 0, 0.08);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  animation: inline-ai-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes inline-ai-in {
+  from { opacity: 0; transform: translateY(4px) scale(0.99); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+/* 顶部拖动柄：只在这里按下才移动浮层，避免和输入 / 选字冲突 */
+.inline-ai-drag {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 14px;
+  margin: -6px 0 2px;
+  color: color-mix(in srgb, var(--sel-toolbar-text) 34%, transparent);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.inline-ai-drag:hover { color: color-mix(in srgb, var(--sel-toolbar-text) 62%, transparent); }
+.inline-ai-drag:active { cursor: grabbing; }
+.inline-ai-close {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--sel-toolbar-text);
+  opacity: 0.55;
+  cursor: pointer;
+}
+.inline-ai-close:hover { background: var(--sel-toolbar-hover); opacity: 1; }
+
+/* 技能直通：浮层顶部的小角标 */
+.inline-ai-skill {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  margin: 0 20px 6px 2px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--sel-toolbar-accent) 10%, transparent);
+  color: var(--sel-toolbar-accent);
+  font-size: 0.6875rem;
+}
+
+.inline-ai-input {
+  display: block;
+  width: 100%;
+  min-height: 46px;
+  padding: 2px 24px 2px 2px;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--sel-toolbar-text);
+  font: inherit;
+  font-size: 0.8125rem;
+  line-height: 1.6;
+}
+.inline-ai-input::placeholder { color: color-mix(in srgb, var(--sel-toolbar-text) 45%, transparent); }
+
+.inline-ai-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: 0.6875rem;
+  color: color-mix(in srgb, var(--sel-toolbar-text) 62%, transparent);
+}
+.inline-ai-meta-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+/* 底部单行的左侧组：上下文按钮 + 快捷意图 chips。
+   注意：这里不能加 overflow —— 那会把 overflow-y 也算成 auto，
+   向上弹出的「附加上下文」菜单会被滚动容器整个裁掉；滚动只给 chips 组。 */
+.inline-ai-meta-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.inline-ai-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.inline-ai-chips::-webkit-scrollbar { display: none; }
+.inline-ai-chars {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 160px;
+}
+
+/* 附加上下文：当前小节 / 整篇文档 */
+.inline-ai-ctx { position: relative; }
+.inline-ai-ctx-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px dashed var(--sel-toolbar-border);
+  border-radius: 999px;
+  background: transparent;
+  color: color-mix(in srgb, var(--sel-toolbar-text) 66%, transparent);
+  font-size: 0.6875rem;
+  cursor: pointer;
+  transition: border-color 0.12s, color 0.12s, background 0.12s;
+}
+.inline-ai-ctx-btn:hover {
+  border-color: var(--sel-toolbar-accent);
+  color: var(--sel-toolbar-accent);
+}
+.inline-ai-ctx-btn.is-active {
+  border-style: solid;
+  border-color: var(--sel-toolbar-accent);
+  color: var(--sel-toolbar-accent);
+  background: color-mix(in srgb, var(--sel-toolbar-accent) 8%, transparent);
+}
+.inline-ai-ctx-menu {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 132px;
+  padding: 4px;
+  border: 1px solid var(--sel-toolbar-border);
+  border-radius: 8px;
+  background: var(--sel-toolbar-bg);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.14);
+}
+.inline-ai-ctx-menu button {
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--sel-toolbar-text);
+  font-size: 0.6875rem;
+  text-align: left;
+  cursor: pointer;
+}
+.inline-ai-ctx-menu button:hover {
+  background: var(--sel-toolbar-hover);
+  color: var(--sel-toolbar-accent);
+}
+
+/* 会话历史：浮层内部向下展开，左列表右详情（关闭即收折，不叠弹窗） */
+.inline-ai-history-panel {
+  margin-top: 8px;
+  border-top: 1px solid var(--sel-toolbar-border);
+  padding-top: 6px;
+  animation: inline-ai-history-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes inline-ai-history-in {
+  from { opacity: 0; transform: translateY(-6px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.inline-ai-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 20px;
+  margin-bottom: 4px;
+  font-size: 0.6875rem;
+  color: color-mix(in srgb, var(--sel-toolbar-text) 62%, transparent);
+}
+/* 头部的关闭是行内按钮，不复用面板角落的绝对定位 */
+.inline-ai-history-head .inline-ai-close {
+  position: static;
+  width: 18px;
+  height: 18px;
+  opacity: 0.7;
+}
+.inline-ai-history-body {
+  display: flex;
+  gap: 8px;
+  /* --hist-cap 由 place() 按视口倒推写入：装不下时在本滚动区消化，面板整体不再位移 */
+  max-height: min(360px, 46vh, var(--hist-cap, 9999px));
+}
+.inline-ai-history-list {
+  flex: 0 0 38%;
+  min-width: 150px;
+  max-width: 240px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-right: 6px;
+  border-right: 1px solid var(--sel-toolbar-border);
+}
+.inline-ai-history-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--sel-toolbar-text);
+  font-size: 0.6875rem;
+  text-align: left;
+  cursor: pointer;
+}
+.inline-ai-history-item:hover { background: var(--sel-toolbar-hover); }
+.inline-ai-history-item.is-active {
+  background: color-mix(in srgb, var(--sel-toolbar-accent) 10%, transparent);
+  color: var(--sel-toolbar-accent);
+}
+.inline-ai-history-detail-pane {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.inline-ai-history-empty {
+  padding: 12px 8px;
+  font-size: 0.6875rem;
+  color: color-mix(in srgb, var(--sel-toolbar-text) 55%, transparent);
+  text-align: center;
+}
+.inline-ai-history-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.625rem;
+  color: color-mix(in srgb, var(--sel-toolbar-text) 50%, transparent);
+}
+.inline-ai-history-badge {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--sel-toolbar-accent) 12%, transparent);
+  color: var(--sel-toolbar-accent);
+}
+.inline-ai-history-instruction {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--sel-toolbar-text);
+}
+/* 指令预览：默认只占几行（超长 skill prompt 不能把结果压出视野），点开看全文 */
+.inline-ai-history-instruction-full {
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 0.6875rem;
+  color: var(--sel-toolbar-text);
+  white-space: pre-wrap;
+  word-break: break-word;
+  cursor: pointer;
+}
+.inline-ai-history-instruction-full.is-expanded {
+  display: block;
+  overflow: visible;
+}
+/* 结果不做内部滚动：详情栏是唯一滚动层，避免双滚动条把结果困在夹缝里 */
+.inline-ai-history-result {
+  margin: 0;
+  padding: 6px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--sel-toolbar-text) 8%, transparent);
+  font-size: 0.625rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.inline-ai-history-actions {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 0;
+  background: var(--sel-toolbar-bg);
+}
+
+/* 底部垂直调高手柄：拖动改变输入区高度（通栏贴到面板边缘） */
+.inline-ai-resize {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 12px;
+  margin: 8px -12px -10px;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+}
+.inline-ai-resize::after {
+  content: '';
+  width: 36px;
+  height: 3px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--sel-toolbar-text) 22%, transparent);
+  transition: background 0.12s;
+}
+.inline-ai-resize:hover::after {
+  background: color-mix(in srgb, var(--sel-toolbar-accent) 55%, transparent);
+}
+
+.inline-ai-send {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--sel-toolbar-accent);
+  color: #fff;
+  cursor: pointer;
+  transition: opacity 0.12s, transform 0.12s;
+}
+.inline-ai-send:disabled { opacity: 0.35; cursor: default; }
+.inline-ai-send:not(:disabled):active { transform: scale(0.94); }
+.inline-ai-send-sm { width: 22px; height: 22px; }
+
+/* 补充需求：结果之上再提一轮要求，Enter 发送 */
+.inline-ai-followup {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 3px 4px 3px 10px;
+  border: 1px solid var(--sel-toolbar-border);
+  border-radius: 999px;
+}
+.inline-ai-followup-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--sel-toolbar-text);
+  font: inherit;
+  font-size: 0.75rem;
+}
+.inline-ai-followup-input::placeholder { color: color-mix(in srgb, var(--sel-toolbar-text) 45%, transparent); }
+
+.inline-ai-chip {
+  flex-shrink: 0;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--sel-toolbar-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--sel-toolbar-text);
+  font-size: 0.6875rem;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+.inline-ai-chip:hover {
+  background: var(--sel-toolbar-hover);
+  border-color: color-mix(in srgb, var(--sel-toolbar-accent) 40%, transparent);
+  color: var(--sel-toolbar-accent);
+}
+
+.inline-ai-pre {
+  margin: 8px 0 0;
+  max-height: 42vh;
+  overflow: auto;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--sel-toolbar-hover);
+  color: var(--sel-toolbar-text);
+  font-family: inherit;
+  font-size: 0.75rem;
+  line-height: 1.62;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.inline-ai-result { min-height: 44px; }
+.inline-ai-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 1px;
+  vertical-align: text-bottom;
+  background: var(--sel-toolbar-accent);
+  animation: inline-ai-caret 1s steps(2, start) infinite;
+}
+@keyframes inline-ai-caret { 50% { opacity: 0; } }
+
+.inline-ai-thinking {
+  margin-top: 6px;
+  font-size: 0.6875rem;
+  color: color-mix(in srgb, var(--sel-toolbar-text) 60%, transparent);
+}
+.inline-ai-thinking summary { cursor: pointer; }
+.inline-ai-thinking > div {
+  max-height: 120px;
+  overflow: auto;
+  margin-top: 4px;
+  white-space: pre-wrap;
+}
+
+/* ===== 正文内 diff 预览（块级替换，只读） ===== */
+.cm-inline-diff {
+  margin: 4px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--editor-border);
+  border-radius: 8px;
+  background: var(--editor-surface);
+  font-family: inherit;
+  font-size: 0.9em;
+  line-height: 1.65;
+  max-height: 60vh;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.cm-inline-diff-line {
+  padding: 1px 6px;
+  border-radius: 3px;
+}
+.cm-inline-diff-del {
+  background: rgba(248, 81, 73, 0.14);
+  text-decoration: line-through;
+  opacity: 0.78;
+}
+.cm-inline-diff-add { background: rgba(46, 160, 67, 0.16); }
+.cm-inline-diff-same { opacity: 0.68; }
+
+.inline-ai-error {
+  margin-top: 8px;
+  font-size: 0.6875rem;
+  color: #cf222e;
+}
+
+.inline-ai-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+}
+.inline-ai-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--sel-toolbar-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--sel-toolbar-text);
+  font-size: 0.6875rem;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+.inline-ai-btn:hover { background: var(--sel-toolbar-hover); }
+.inline-ai-btn.is-active {
+  border-color: var(--sel-toolbar-accent);
+  color: var(--sel-toolbar-accent);
+}
+.inline-ai-btn-primary {
+  border-color: var(--sel-toolbar-accent);
+  background: var(--sel-toolbar-accent);
+  color: #fff;
+}
+.inline-ai-btn-primary:hover {
+  background: color-mix(in srgb, var(--sel-toolbar-accent) 86%, #000);
+}
+.inline-ai-btn-ghost { border-color: transparent; opacity: 0.7; }
+.inline-ai-btn-ghost:hover { opacity: 1; }
+
 /* ---- 系统要求减少动态：瞬时切换，光晕不播 ---- */
 @media (prefers-reduced-motion: reduce) {
   .cm-gutters,
@@ -3468,4 +4335,108 @@ a {
   }
   .zen-halo,
   .zen-anchor-ripple { animation: none !important; }
+  /* 品牌星芒：减少动态时只保留静态图标，悬停也不旋转 */
+  .selection-toolbar-icon-btn .selection-ai-main,
+  .selection-toolbar-icon-btn .selection-ai-sm { animation: none !important; }
+  .selection-toolbar-icon-btn:hover .selection-toolbar-icon { transform: none; }
+  /* 文档内 AI 浮层：不做入场位移，生成光标不闪 */
+  .inline-ai-panel { animation: none !important; }
+  .inline-ai-caret { animation: none !important; }
+}
+
+/* ---- 旧引擎兼容：color-mix() 不可用时的可见状态兜底（macOS 12 WKWebView 实测 WebKit 15.6）----
+   ⚠️ 这些规则只能整块写在 `@supports not` 里：color-mix() 里带 var() 属于「计算后无效」，
+   按 CSS 变量规范会把该属性重置为初始值，所以「先一条 rgba、再一条 color-mix」的层叠兜底
+   不成立（前面的兜底会被一起吃掉）。
+   覆盖的都是**状态指示**类：按钮 hover / 已启用态、代码块语言标签。纯装饰的纹理与浮层
+   渐隐不在这里处理。 */
+@supports not (color: color-mix(in srgb, red 10%, blue)) {
+  /* 代码块 / 目录块右上角控件：底色由半透明 surface 退成实心 surface */
+  .code-block-lang,
+  .code-block-wrap-btn,
+  .code-block-lines-btn,
+  .code-block-copy-btn,
+  .toc-frame-btn {
+    background: var(--editor-surface);
+  }
+  .code-block-lang[data-auto] {
+    color: var(--sidebar-text);
+    opacity: 0.7;
+  }
+  .code-block-lang:hover,
+  .code-block-wrap-btn:hover,
+  .code-block-lines-btn:hover,
+  .code-block-copy-btn:hover,
+  .toc-frame-btn:hover {
+    background: var(--editor-surface);
+    filter: brightness(0.96);
+  }
+  :root.code-block-wrap .code-block-wrap-btn,
+  :root.code-block-line-numbers .code-block-lines-btn,
+  :root:not(.toc-frame-off) .toc-frame-btn {
+    background: var(--compat-accent-16, rgba(74, 158, 255, 0.16));
+  }
+
+  /* 划词工具条按钮：默认透明（只有 hover / 已启用才有底），
+     这里只补「已启用」的强调色托底 —— 底色的原值也是 color-mix。
+     --compat-accent-* 由 themeColorMix.ts 按当前主题的 --editor-accent 算出。 */
+  .selection-format-btn.is-active {
+    background: var(--compat-accent-10, rgba(74, 158, 255, 0.10));
+  }
+  .selection-format-btn.is-active:hover {
+    background: var(--compat-accent-18, rgba(74, 158, 255, 0.18));
+  }
+
+  /* 技能 / 标签胶囊：强调色淡底失效后只剩文字 */
+  .skill-tag {
+    background: var(--compat-accent-12, rgba(74, 158, 255, 0.12));
+    border-color: var(--compat-accent-35, rgba(74, 158, 255, 0.35));
+  }
+
+  /* 拖拽中的标签预览：半透明底失效会变透明，拖动时像「没有东西」 */
+  .tab-drag-ghost { background: var(--editor-bg); }
+
+  /* 设置里的更新说明卡片：1px 描边由 border 混透明而来，失效后没有边界 */
+  .settings-modal-container .settings-content-scroll .update-notes.editor-content {
+    box-shadow: 0 0 0 1px var(--editor-border);
+  }
+
+  /* front matter 行底纹：失效后与正文完全分不开 */
+  .cm-md-frontmatter-line.cm-md-frontmatter-line { background: var(--compat-text-6, rgba(128, 128, 128, 0.06)); }
+
+  /* 禅模式滚动指示条：混色失效后会整条透明，滑动时看不到位置 */
+  .zen-scroll-indicator { background: var(--sidebar-text); }
+
+  /* 文档内 AI 浮层的次要文字：34%~66% 的文字色混透明，失效后落到继承色，
+     在深色浮层上可能过亮/过暗；统一退回实心文字色（略强于原设计，但保证可读） */
+  .inline-ai-drag,
+  .inline-ai-drag:hover,
+  .inline-ai-meta,
+  .inline-ai-ctx-btn,
+  .inline-ai-history-head,
+  .inline-ai-history-empty,
+  .inline-ai-history-meta,
+  .inline-ai-thinking { color: var(--sel-toolbar-text); }
+
+  /* 浮层里的强调色淡底 */
+  .inline-ai-skill,
+  .inline-ai-ctx-btn.is-active { background: var(--compat-accent-10, rgba(74, 158, 255, 0.10)); }
+  .inline-ai-history-badge { background: var(--compat-accent-12, rgba(74, 158, 255, 0.12)); }
+  .inline-ai-history-item.is-active { background: var(--compat-accent-10, rgba(74, 158, 255, 0.10)); }
+  .inline-ai-history-result { background: var(--compat-text-8, rgba(128, 128, 128, 0.08)); }
+  .inline-ai-resize::after { background: var(--compat-text-22, rgba(128, 128, 128, 0.22)); }
+  .inline-ai-resize:hover::after { background: var(--compat-accent-55, rgba(74, 158, 255, 0.55)); }
+  .inline-ai-btn-primary:hover { background: var(--sel-toolbar-accent); }
+  .inline-ai-ctx-btn.is-active { background: var(--compat-accent-8, rgba(74, 158, 255, 0.08)); }
+  .inline-ai-chip:hover { border-color: var(--compat-accent-40, rgba(74, 158, 255, 0.40)); }
+
+  /* 设置里的下拉框键盘焦点环：40% 强调色失效后完全没有焦点提示 */
+  .settings-select:focus-visible { outline: 2px solid var(--editor-accent); }
+
+  /* 占位符：45% 文字色失效后通常变成浏览器默认灰，和主题不搭 */
+  .inline-ai-input::placeholder,
+  .inline-ai-followup-input::placeholder {
+    color: var(--sel-toolbar-text);
+    opacity: 0.55;
+  }
 }

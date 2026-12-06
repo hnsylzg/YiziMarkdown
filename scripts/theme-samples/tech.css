@@ -1,0 +1,121 @@
+/* 科技感 — 冷蓝灰，亮暗双面（令牌化主题：颜色走令牌，选择器只留结构性装饰） */
+
+:root.theme-tech {
+  --editor-bg: #f0f4f8;
+  --editor-text: #1a202c;
+  --editor-accent: #2b6cb0;
+  --editor-border: #cbd5e0;
+  --toc-bg: color-mix(in srgb, var(--editor-surface) 55%, transparent);
+  --toc-border: 1px solid var(--editor-border);
+  --editor-surface: #e2e8f0;
+  --editor-hover: #edf2f7;
+  --editor-selection-bg: rgba(43, 108, 176, 0.25);
+  --editor-cursor: #2b6cb0;
+  --editor-h1: var(--editor-text);
+  --editor-h2: var(--editor-text);
+  --editor-h3: var(--editor-text);
+  --editor-h4: var(--editor-text);
+  --editor-h5: var(--editor-text);
+  --editor-h6: var(--editor-text);
+  --sidebar-bg: #e8edf2;
+  --sidebar-text: #4a5568;
+  --sel-toolbar-bg: #f7fafc;
+  --statusbar-bg: #2b6cb0;
+  --statusbar-text: #ffffff;
+  --font-mono: 'JetBrains Mono', 'Fira Code', 'SF Mono', Consolas, monospace;
+  --paragraph-spacing: 1.2em;
+  --border-radius: 6px;
+  --quote-bg: var(--editor-surface);
+  --inline-code-bg: color-mix(in srgb, var(--editor-text) 10%, var(--editor-surface));
+  --inline-code-fg: var(--editor-accent);
+  --code-pre-fg: inherit;
+  --table-head-bg: var(--editor-surface);
+  --em-color: #4a5568;
+  --quote-fg: #4a5568;
+  --on-accent: #ffffff;
+}
+
+:root.theme-tech.dark {
+  --editor-bg: #0d1117;
+  --editor-text: #c9d1d9;
+  --editor-accent: #58a6ff;
+  --editor-border: #30363d;
+  --editor-surface: #161b22;
+  --editor-hover: #1c2128;
+  --editor-selection-bg: rgba(88, 166, 255, 0.35);
+  --editor-cursor: #58a6ff;
+  --editor-h1: #58a6ff;
+  --editor-h2: #63aafb;
+  --editor-h3: #6faff7;
+  --editor-h4: #7cb4f3;
+  --editor-h5: #8cbaee;
+  --editor-h6: #9cc0e8;
+  --sidebar-bg: #0d1117;
+  --sidebar-text: #8b949e;
+  --statusbar-bg: #1f6feb;
+  --statusbar-text: #ffffff;
+  --em-color: #8b949e;
+  --quote-fg: #8b949e;
+  --quote-bg: transparent;
+  --inline-code-fg: #58a6ff;
+  --inline-code-bg: color-mix(in srgb, #58a6ff 12%, #161b22);
+  --code-pre-fg: #c9d1d9;
+  --table-head-bg: color-mix(in srgb, #58a6ff 9%, #161b22);
+  --on-accent: #000000;
+}
+
+/* 结构性装饰：仅保留无法令牌化的部分（版式 / 渐变 / 阴影 / 伪元素） */
+
+.editor-content.theme-tech h1 {
+  font-weight: 700;
+  margin: 1.2em 0 0.4em;
+  border-bottom: 1px solid var(--editor-border);
+  padding-bottom: 0.3em;
+}
+
+.editor-content.theme-tech h2 { margin: 1.1em 0 0.35em }
+
+.editor-content.theme-tech h3 { margin: 1em 0 0.3em }
+
+.editor-content.theme-tech h4 { letter-spacing: 0 }
+
+.editor-content.theme-tech blockquote {
+  border-left: 3px solid var(--quote-bar);
+  margin: 0.5em 0;
+  background: var(--quote-bg);
+  border-radius: var(--radius-xs);
+}
+
+.editor-content.theme-tech code {
+  background: var(--inline-code-bg);
+  border-radius: var(--radius-sm);
+  color: var(--inline-code-fg);
+}
+
+.editor-content.theme-tech pre {
+  background: var(--code-pre-bg);
+  padding: 1em;
+  border-radius: var(--border-radius);
+  overflow-x: auto;
+  border: 1px solid var(--editor-border);
+}
+
+.editor-content.theme-tech pre code { color: var(--code-pre-fg) }
+
+.editor-content.theme-tech a { color: var(--link-color) }
+
+.editor-content.theme-tech img { border-radius: var(--border-radius); margin: 1em 0 }
+
+.editor-content.theme-tech th, .editor-content.theme-tech td {
+  padding: 0.6em 1em;
+  border: 1px solid var(--table-border);
+  text-align: left;
+}
+
+.editor-content.theme-tech th { background: var(--table-head-bg) }
+
+.editor-content.theme-tech hr { border: none; border-top: 1px solid var(--hr-color) }
+
+.editor-content.theme-tech ul, .editor-content.theme-tech ol { padding-left: 2em; margin: 0.5em 0 }
+
+.editor-content.theme-tech { padding: 2em }

@@ -1,5 +1,5 @@
 import { computeOutlineItems } from '../lib/headingId'
-import { useState, useMemo, useEffect, useCallback, useRef } from 'react'
+import { useState, useMemo, useEffect, useCallback, useRef, lazy, Suspense } from 'react'
 import {
   ChevronRight,
   ChevronDown,
@@ -17,11 +17,14 @@ import {
   RefreshCw,
 } from 'lucide-react'
 import { useI18n } from '../i18n'
-import CloudBrowser from './CloudBrowser'
 import Dialog from './Dialog'
 import { openContextMenu, type ContextMenuItem } from './ContextMenu'
 import { invokeTauriOrThrow } from '../lib/tauri'
 import { clampSidebarWidth, useSettingsStore } from '../stores/settingsStore'
+import { useEditorStore } from '../stores/editorStore'
+
+// 云端浏览器只在切到「云端」标签时才会用到，单独拆 chunk，避免首屏加载 WebDAV 逻辑。
+const CloudBrowser = lazy(() => import('./CloudBrowser'))
 
 interface SidebarProps {
   visible: boolean
@@ -48,7 +51,8 @@ interface FileNode {
   loaded?: boolean
 }
 
-const MARKDOWN_EXTS = ['.md', '.markdown', '.txt', '.epub']
+// 侧栏只列这些后缀。Markdown 一系与文件关联清单保持一致（.md/.markdown/.mdown/.mkd/.mkdn/.mdwn）
+const MARKDOWN_EXTS = ['.md', '.markdown', '.mdown', '.mkd', '.mkdn', '.mdwn', '.txt', '.epub']
 
 function isMarkdownFile(name: string): boolean {
   const lower = name.toLowerCase()
@@ -122,6 +126,20 @@ export default function Sidebar({ visible, currentFile, currentFolder, content, 
   const [activeTab, setActiveTab] = useState<'files' | 'outline' | 'cloud'>('outline')
   const [fileTree, setFileTree] = useState<FileNode[]>([])
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set())
+
+  // 打开 / 切换到另一篇文档后自动回到「大纲」：文件树只是入口，
+  // 正文的目录才是编辑时最常看的。首次挂载不强制（保留用户上次停留的 tab）。
+  const activeTabId = useEditorStore(s => s.activeTabId)
+  const remoteDocPath = useEditorStore(s => {
+    const tab = s.tabs.find(t => t.id === s.activeTabId)
+    return tab?.remote?.path ?? null
+  })
+  const prevActiveTabIdRef = useRef<string | null>(activeTabId)
+  useEffect(() => {
+    const prev = prevActiveTabIdRef.current
+    prevActiveTabIdRef.current = activeTabId
+    if (activeTabId && activeTabId !== prev) setActiveTab('outline')
+  }, [activeTabId])
 
   // 拖拽调节侧栏宽度：拖动中的宽度只放本地 state，松手才写回设置存档，
   // 避免每帧触发整棵文件树重渲染、也避免把拖动过程写进 localStorage。
@@ -273,7 +291,7 @@ export default function Sidebar({ visible, currentFile, currentFolder, content, 
       if (dialog.kind === 'newFile') {
         if (!name) throw new Error(t('sidebar.namePlaceholder'))
         // 不带已知后缀时自动补 .md
-        const fileName = /\.(md|markdown|txt)$/i.test(name) ? name : `${name}.md`
+        const fileName = MARKDOWN_EXTS.some((ext) => name.toLowerCase().endsWith(ext)) ? name : `${name}.md`
         await invokeTauriOrThrow('save_file', { path: joinLocalPath(currentFolder, fileName), content: '' })
       } else if (dialog.kind === 'newFolder') {
         if (!name) throw new Error(t('cloud.folderNamePlaceholder'))
@@ -348,7 +366,9 @@ export default function Sidebar({ visible, currentFile, currentFolder, content, 
         {activeTab === 'outline' ? (
           <OutlineView items={outlineItems} onNavigate={onNavigateToLine} activeHeadingId={activeHeadingId} />
         ) : activeTab === 'cloud' ? (
-          <CloudBrowser onOpenRemote={onOpenRemote} onRequestSettings={onRequestSettings} />
+          <Suspense fallback={<div className="p-4 text-xs text-[var(--sidebar-text)]">…</div>}>
+            <CloudBrowser onOpenRemote={onOpenRemote} onRequestSettings={onRequestSettings} revealPath={remoteDocPath} />
+          </Suspense>
         ) : (
           <div className="min-h-full" onContextMenu={openBlankMenu}>
             {/* 目录导航栏 */}

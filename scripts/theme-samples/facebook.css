@@ -1,0 +1,197 @@
+/* Facebook — 经典蓝白，简洁社交风（令牌化主题：颜色走令牌，选择器只留结构性装饰） */
+
+:root.theme-facebook {
+  --editor-bg: #f0f2f5;
+  --editor-text: #050505;
+  --editor-accent: #1877F2;
+  --editor-border: #e4e6eb;
+  --toc-bg: color-mix(in srgb, var(--editor-surface) 55%, transparent);
+  --toc-border: 1px solid var(--editor-border);
+  --editor-surface: #ffffff;
+  --editor-hover: #e4e6eb;
+  --editor-selection-bg: rgba(24, 119, 242, 0.15);
+  --editor-cursor: #1877F2;
+  --editor-h1: #1877F2;
+  --editor-h2: #166cda;
+  --editor-h3: #1460c3;
+  --editor-h4: #1253a6;
+  --editor-h5: #0f4385;
+  --editor-h6: #0d3364;
+  --sidebar-bg: #ffffff;
+  --sidebar-text: #65676b;
+  --sel-toolbar-bg: #ffffff;
+  --statusbar-bg: #1877F2;
+  --statusbar-text: #000000;
+  --font-mono: 'JetBrains Mono', 'Fira Code', Consolas, monospace;
+  --paragraph-spacing: 0.8em;
+  --border-radius: 8px;
+  --prose-body: #1c1e21;
+  --quote-fg: #4a6a8a;
+  --quote-bg: rgba(24, 119, 242, 0.04);
+  --inline-code-bg: rgba(24, 119, 242, 0.08);
+  --inline-code-fg: #1877F2;
+  --code-pre-bg: #1c1e21;
+  --code-pre-fg: #e4e6eb;
+  --link-color: #114f9f;
+  --table-head-bg: #f0f2f5;
+  --marker-color: #1877F2;
+  --strong-color: #1a3050;
+  --em-color: #65676b;
+  --on-accent: #000000;
+}
+
+:root.theme-facebook.dark {
+  --editor-bg: #18191a;
+  --editor-text: #e4e6eb;
+  --editor-accent: #2d88ff;
+  --editor-border: #3e4042;
+  --editor-surface: #242526;
+  --editor-hover: #3a3b3c;
+  --editor-selection-bg: rgba(45, 136, 255, 0.2);
+  --editor-cursor: #2d88ff;
+  --editor-h1: #4da3ff;
+  --editor-h2: #5caafd;
+  --editor-h3: #6bb0fb;
+  --editor-h4: #7db8f9;
+  --editor-h5: #92c2f6;
+  --editor-h6: #a8cbf3;
+  --sidebar-bg: #242526;
+  --sidebar-text: #a8a8a8;
+  --statusbar-bg: #2d88ff;
+  --statusbar-text: #000000;
+  --prose-body: #e4e6eb;
+  --em-color: #a8a8a8;
+  --strong-color: #d0e0f8;
+  --quote-fg: #a8a8a8;
+  --inline-code-fg: #2d88ff;
+  --inline-code-bg: rgba(45, 136, 255, 0.1);
+  --code-pre-bg: #1c1d1e;
+  --code-pre-fg: #e4e6eb;
+  --link-color: #2d88ff;
+  --table-head-bg: rgba(45, 136, 255, 0.08);
+  --marker-color: #a8a8a8;
+  --quote-bg: transparent;
+  --on-accent: #000000;
+}
+
+/* 结构性装饰：仅保留无法令牌化的部分（版式 / 渐变 / 阴影 / 伪元素） */
+
+.editor-content.theme-facebook h1 {
+  font-size: 1.6em;
+  font-weight: 700;
+  margin: 1.2em 0 0.4em;
+  letter-spacing: -0.01em;
+}
+
+.editor-content.theme-facebook h2 { font-size: 1.35em; font-weight: 700; margin: 1em 0 0.3em }
+
+.editor-content.theme-facebook h3 { font-size: 1.2em; margin: 0.9em 0 0.25em }
+
+.editor-content.theme-facebook h4 { font-size: 1.1em; margin: 0.85em 0 0.2em }
+
+.editor-content.theme-facebook h5 { font-size: 1.05em; margin: 0.8em 0 0.2em }
+
+.editor-content.theme-facebook h6 { margin: 0.75em 0 0.2em }
+
+.editor-content.theme-facebook p { color: var(--prose-body) }
+
+.editor-content.theme-facebook blockquote {
+  border-left: 3px solid var(--quote-bar);
+  margin: 0.5em 0;
+  color: var(--quote-fg);
+  background: var(--quote-bg);
+  border-radius: var(--radius-xs);
+  box-shadow: 0 1px 2px rgba(0,0,0,0.05);
+}
+
+.editor-content.theme-facebook code {
+  font-size: 0.88em;
+  background: var(--inline-code-bg);
+  color: var(--inline-code-fg);
+  padding: 0.15em 0.35em;
+  border-radius: var(--radius-xs);
+}
+
+.editor-content.theme-facebook pre {
+  background: var(--code-pre-bg);
+  padding: 1em;
+  border-radius: var(--border-radius);
+  overflow-x: auto;
+  border: none;
+}
+
+.editor-content.theme-facebook pre code { color: var(--code-pre-fg); border-radius: var(--radius-xs) }
+
+.editor-content.theme-facebook a { color: var(--link-color) }
+
+.editor-content.theme-facebook img {
+  border-radius: var(--border-radius);
+  margin: 1em 0;
+  box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+}
+
+.editor-content.theme-facebook th, .editor-content.theme-facebook td {
+  padding: 0.55em 0.9em;
+  border: 1px solid var(--table-border);
+  text-align: left; 
+}
+
+.editor-content.theme-facebook th { background: var(--table-head-bg); color: var(--table-head-fg) }
+
+.editor-content.theme-facebook hr {
+  border: none;
+  height: 1px;
+  margin: 1.5em 0;
+  background: var(--hr-color);
+}
+
+.editor-content.theme-facebook ul, .editor-content.theme-facebook ol { padding-left: 1.8em; margin: 0.5em 0 }
+
+.editor-content.theme-facebook li { margin: 0.25em 0; color: var(--prose-body) }
+
+.editor-content.theme-facebook li::marker { color: var(--marker-color) }
+
+.editor-content.theme-facebook strong { color: var(--strong-color); font-weight: 700 }
+
+.editor-content.theme-facebook em { color: var(--em-color) }
+
+.editor-content.theme-facebook {
+  padding: 1.5em;
+  background: var(--editor-surface);
+  border-radius: var(--border-radius);
+  box-shadow: 0 1px 2px rgba(0,0,0,0.1), 0 0 1px rgba(0,0,0,0.1);
+}
+
+.dark .editor-content.theme-facebook p { color: var(--prose-body) }
+
+.dark .editor-content.theme-facebook li { color: var(--prose-body) }
+
+.dark .editor-content.theme-facebook em { color: var(--em-color) }
+
+.dark .editor-content.theme-facebook strong { color: var(--strong-color) }
+
+.dark .editor-content.theme-facebook blockquote {
+  color: var(--quote-fg);
+  border-left-color: var(--quote-bar);
+  box-shadow: none;
+}
+
+.dark .editor-content.theme-facebook code { color: var(--inline-code-fg); background: var(--inline-code-bg) }
+
+.dark .editor-content.theme-facebook pre {
+  background: var(--code-pre-bg);
+  border-color: var(--editor-border);
+  box-shadow: none;
+}
+
+.dark .editor-content.theme-facebook pre code { color: var(--code-pre-fg) }
+
+.dark .editor-content.theme-facebook a { color: var(--link-color) }
+
+.dark .editor-content.theme-facebook img { box-shadow: 0 2px 4px rgba(0,0,0,0.3) }
+
+.dark .editor-content.theme-facebook th { color: var(--table-head-fg); background: var(--table-head-bg) }
+
+.dark .editor-content.theme-facebook td { color: var(--prose-body); border-color: var(--table-border) }
+
+.dark .editor-content.theme-facebook hr { border-top-color: var(--hr-color) }

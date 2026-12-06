@@ -1,10 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import {
   zenAllowedForLayout,
   zenEdgeRegionAt,
   pointInRect,
   shouldExitZenOnEscape,
+  zenScrollbarRight,
   ZEN_TIMING,
   zenEnterTotalMs,
   zenExitTotalMs,
@@ -74,4 +76,28 @@ test('进出场总时长：滚动条等"最后才动"的元素按它对齐', () 
   assert.equal(zenExitTotalMs, ZEN_TIMING.exitPanelDelay + ZEN_TIMING.fold)
   assert.ok(zenEnterTotalMs > ZEN_TIMING.enterToolbarDelay)
   assert.ok(zenExitTotalMs > ZEN_TIMING.exitToolbarDelay)
+})
+
+test('滚动条右缘：面板收起时贴窗口右缘，面板可见时回到编辑器右缘', () => {
+  // 右侧 AI 面板消隐但占布局：编辑器右缘 1100，窗口 1440
+  assert.equal(zenScrollbarRight(1100, 1440, true), 1440)
+  // 面板被边缘唤回（可见）：细条回到编辑器右缘，不压在面板上
+  assert.equal(zenScrollbarRight(1100, 1440, false), 1100)
+  // 面板没开时两者本来就相等，贴边开关不影响结果
+  assert.equal(zenScrollbarRight(1440, 1440, true), 1440)
+})
+
+test('禅模式下实时模式「页面工作区」一并消隐：只留内容、背景统一', () => {
+  const css = readFileSync('src/styles/globals.css', 'utf8')
+  // 工作区容器：底色换成正文底色，不再是衍生的 --live-workspace-bg
+  const container = /\.app-container\.zen-mode \.cm-editor-container\[data-workspace='true'\]\s*\{([^}]*)\}/.exec(css)
+  assert.ok(container, '缺少「zen + workspace」的容器覆盖规则')
+  assert.match(container[1], /background:\s*var\(--editor-bg\)/)
+
+  // 纸张页：底色 / 边框 / 圆角全部去掉（只留内容）
+  const card = /\.app-container\.zen-mode \.cm-editor-container\[data-workspace='true'\] \.cm-content::before\s*\{([^}]*)\}/.exec(css)
+  assert.ok(card, '缺少「zen + workspace」的纸张页覆盖规则')
+  assert.match(card[1], /background:\s*transparent/)
+  assert.match(card[1], /border-color:\s*transparent/)
+  assert.match(card[1], /border-radius:\s*0/)
 })

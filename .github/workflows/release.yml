@@ -1,14 +1,16 @@
 # 推送 v* 标签时自动构建并创建 GitHub Release（草稿）。
 #
-# 资产（5 个 + 1 份签名，v0.3.4 起不再发布 MSI）：
+# 资产：
 #   - YiziMarkdown_<ver>_x64-setup.exe     NSIS 安装包       （Windows 腿）
-#   - YiziMarkdown_<ver>_x64-setup.exe.sig minisign 签名     （Windows 腿，在线更新校验用）
-#   - latest.json                          在线更新清单      （Windows 腿，应用内更新端点）
+#   - latest.json                          在线更新清单      （Windows 腿，带「内部更新清单」标签）
 #   - YiziMarkdown_<ver>_x64-portable.zip  便携版            （Windows 腿，make-portable.ps1）
 #   - YiziMarkdown_<ver>_source.zip        源码包            （Windows 腿，git archive）
 #   - YiziMarkdown_<ver>_universal.dmg     macOS 通用 dmg    （macOS 腿）
-#   - YiziMarkdown_<ver>_amd64.deb         Debian 系安装包    （Linux 腿，ubuntu-22.04）
-#   - YiziMarkdown_<ver>_amd64.AppImage    通用免安装版      （Linux 腿，ubuntu-22.04）
+#   - YiziMarkdown_<ver>_amd64.deb         Debian x64 安装包 （Linux 腿，ubuntu-22.04）
+#   - YiziMarkdown_<ver>_amd64.AppImage    x64 免安装版      （Linux 腿，ubuntu-22.04）
+#   - YiziMarkdown_<ver>_arm64.deb         Debian ARM64 包   （Linux 腿，ubuntu-22.04-arm）
+#   - YiziMarkdown_<ver>_linux-x64.tar.gz  x64 免安装 tar    （Linux 腿）
+#   - YiziMarkdown_<ver>_linux-arm64.tar.gz ARM64 免安装 tar （Linux 腿）
 #
 # Release 正文取 docs/changelog/CHANGELOG-V<ver>.md —— 该文件是**用户向简短版**，
 # 与根 changelog.md 的完整技术记录分工（口径见 changelog.md「既定分工」）。
@@ -33,12 +35,19 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Existing release tag whose assets should be replaced'
+        required: true
+        default: 'v0.4.6'
 
 permissions:
   contents: write
 
 env:
   CARGO_TERM_COLOR: always
+  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
 
 jobs:
   test:
@@ -84,16 +93,18 @@ jobs:
           - platform: macos-latest
             args: --target universal-apple-darwin --bundles dmg
           - platform: ubuntu-22.04
-            # Linux：deb + AppImage。
+            # Linux x64：deb + AppImage。
             # **必须用 22.04 构建，不能换 ubuntu-latest**：24.04 编出的二进制要 glibc 2.39，
             # Ubuntu 22.04（2.35）/ Debian 12（2.36）连启动都会失败；22.04 的基线是 2.35，
             # 覆盖 Debian 12+ / Ubuntu 22.04+（deb 的 libwebkit2gtk-4.1-0 依赖也是同一门槛，
             # Debian 11 只有 webkit 4.0，本来就不支持）。
             # 不产 rpm：Fedora/openSUSE 的依赖名是 webkit2gtk4.1 / gtk3，与 Debian 系不同，
             # Tauri 生成的 Requires 需要人工核对，等有明确需求再加。
-            # 架构：只产 amd64（x86_64）。deb/AppImage 都是「一包一架构」，ARM 需要独立的
-            # aarch64 构建（原生 ARM runner 或交叉编译），当前暂不发布。
             args: --bundles deb,appimage
+          - platform: ubuntu-22.04-arm
+            # Linux ARM64：原生 22.04 ARM runner，保持与 x64 相同的 glibc 2.35 基线。
+            # 先发 deb + tar.gz；ARM64 AppImage 依赖 linuxdeploy 的 arm64 支持，后续单独验证。
+            args: --bundles deb
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
@@ -120,7 +131,7 @@ jobs:
       # gstreamer 插件是 `bundleMediaFramework` 的打包来源：linuxdeploy-plugin-gstreamer
       # 把**构建机**上的插件目录整体复制进 AppDir；runner 没装插件时该插件脚本会直接报错退出。
       - name: Install Linux bundle dependencies
-        if: matrix.platform == 'ubuntu-22.04'
+        if: startsWith(matrix.platform, 'ubuntu-')
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -144,7 +155,7 @@ jobs:
         id: changelog
         shell: bash
         run: |
-          ver="${GITHUB_REF_NAME#v}"
+          ver="${RELEASE_TAG#v}"
           f="docs/changelog/CHANGELOG-V${ver}.md"
           if [ -f "$f" ]; then
             {
@@ -171,15 +182,15 @@ jobs:
           # （本地实测卡死 180s；CI 无 TTY 同理会挂上一个不报错的等待）
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: ${{ github.ref_name }}
+          tagName: ${{ env.RELEASE_TAG }}
+          releaseName: ${{ env.RELEASE_TAG }}
           releaseBody: ${{ steps.changelog.outputs.body }}
-          releaseDraft: true
+          releaseDraft: ${{ github.event_name == 'push' }}
           prerelease: false
           args: ${{ matrix.args }}
 
       - name: Verify Linux desktop entry forwards files
-        if: matrix.platform == 'ubuntu-22.04'
+        if: startsWith(matrix.platform, 'ubuntu-')
         shell: bash
         run: |
           set -euo pipefail
@@ -194,6 +205,28 @@ jobs:
           fi
           echo "::notice::Linux 桌面条目已携带文件参数：$(grep '^Exec=' "$desktop")"
 
+      # tar.gz 免安装包：从 deb 里取出可执行文件与 usr/lib/YiziMarkdown 资源，
+      # 放到同一级，配合 Rust 侧的资源目录回退，解压即可运行。
+      - name: Package Linux portable tar
+        if: startsWith(matrix.platform, 'ubuntu-')
+        shell: bash
+        run: |
+          set -euo pipefail
+          arch=amd64
+          if [ "${{ matrix.platform }}" = "ubuntu-22.04-arm" ]; then arch=arm64; fi
+          bash scripts/make-linux-tar.sh "$arch" src-tauri/target/release/bundle/deb/*.deb .release_tmp
+
+      - name: Upload Linux portable tar
+        if: startsWith(matrix.platform, 'ubuntu-')
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "$RELEASE_TAG" \
+            .release_tmp/YiziMarkdown_*_linux-*.tar.gz \
+            .release_tmp/YiziMarkdown_*_linux-*.tar.gz.sha256 \
+            --clobber
+
       # 便携版 + 源码包：仓库自定义产物，tauri-action 不会生成
       # 必须 pwsh（PS5.1 会按 ANSI 读脚本里的中文注释，见 MEMORY 硬约束）
       - name: Assemble portable + source zip
@@ -207,7 +240,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload "$GITHUB_REF_NAME" \
+          gh release upload "$RELEASE_TAG" \
             .release_tmp/YiziMarkdown_*_x64-portable.zip \
             .release_tmp/YiziMarkdown_*_source.zip \
             --clobber
@@ -223,16 +256,38 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          ver="${GITHUB_REF_NAME#v}"
+          ver="${RELEASE_TAG#v}"
           # 用 glob 取实际产物名，避免版本号里的 -beta.1 之类让拼出来的文件名对不上
           setup=$(ls src-tauri/target/release/bundle/nsis/*-setup.exe)
           test -f "${setup}.sig" || { echo "::error::找不到 ${setup}.sig —— 这次构建没打开 createUpdaterArtifacts"; exit 1; }
           node --experimental-transform-types scripts/make-manifest.mjs \
             --version "$ver" \
             --notes "docs/changelog/CHANGELOG-V${ver}.md" \
-            --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}" \
+            --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}" \
             --artifact "windows-x86_64-nsis=${setup}" \
             --artifact "windows-x86_64=${setup}" \
             --out .release_tmp/latest.json
-          gh release upload "$GITHUB_REF_NAME" .release_tmp/latest.json --clobber
+          gh release upload "$RELEASE_TAG" .release_tmp/latest.json --clobber
           echo "::notice::latest.json 已上传；Release 仍是草稿，Publish 之后 /releases/latest 才会指向它"
+
+      # 签名已经内嵌在 latest.json 的 signature 字段里，.sig 只是构建中间产物；
+      # 从 Release 附件中清掉，避免普通用户误下载。顺带给清单加「无需下载」标签。
+      - name: Hide updater internals from release assets
+        if: matrix.platform == 'windows-latest'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' |
+            while IFS= read -r name; do
+              case "$name" in
+                *.sig) gh release delete-asset "$RELEASE_TAG" "$name" -y ;;
+              esac
+            done
+          asset_id=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}" \
+            --jq '.assets[] | select(.name == "latest.json") | .id')
+          test -n "$asset_id" || { echo "::error::找不到 latest.json 附件"; exit 1; }
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}" \
+            -f label='内部更新清单 · 无需下载' >/dev/null
+          echo "::notice::已移除 .sig 附件，并为 latest.json 加上内部更新清单标签"

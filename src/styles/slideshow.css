@@ -5,6 +5,8 @@
   position: fixed;
   inset: 0;
   z-index: 10000;
+  /* 根节点可编程聚焦（收键盘焦点，避免方向键被下层编辑器吃掉）；不要画焦点框 */
+  outline: none;
   /* 背景即主题背景色：全程只有主题色，动画不引入任何外来颜色 */
   background: var(--editor-bg, #ffffff);
   color: var(--editor-text, #1f2937);
@@ -149,11 +151,9 @@
   visibility: visible;
 }
 
-/* 免疫主题过渡工具类：App 根容器带 .theme-transition（globals.css），
-   其 `.theme-transition *` 规则（background/color/border 0.3s）会把
-   .ys-slide 的 transition 覆盖掉（globals.css 在 main.tsx 中晚于
-   App 模块树加载，同特异性下后者胜），导致翻页动画静默失效。
-   此处用 (0,2,0) 特异性夺回过渡定义，与导入顺序无关。 */
+/* 翻页过渡：App 根容器保留 .theme-transition 作为祖先标记（换肤本身已不再做全局
+   颜色过渡）。这里用 (0,2,0) 明确 .ys-slide 的过渡，避免被任何通配 transition
+   覆盖，保证翻页动画与主题切换解耦。 */
 .theme-transition .ys-slide {
   transition: opacity 0.4s cubic-bezier(0.22, 0.61, 0.36, 1),
     transform 0.4s cubic-bezier(0.22, 0.61, 0.36, 1);
@@ -1698,6 +1698,15 @@
    刻意**不加任何视觉样式**：引言与落款长什么样由作者的 Markdown 决定
    （斜体、引用块、小字……），这里只保证它待在页级流里。
    `.ys-slide > *` 已经给了它 width:100% / max-width:100%，无需重复声明。 */
+
+/* 栏区与**紧随其后**的栏外文案（落款）之间补一个正文块间距。
+   为什么需要单独一条：`.ys-slide p` 刻意只写下边距（见基础排版），而
+   `.ys-has-cols` 又把 flex column 的 gap 归零 —— 于是栏区上方的引言靠自身
+   margin-bottom 拿到了间距，下方落款却直接贴在卡片底边上（issue #19）。
+   只命中「紧跟在 .ys-cols 后面」的那一个，引言不受影响。 */
+.ys-slide.ys-has-cols > .ys-cols + .ys-col-aside {
+  margin-top: var(--ys-gap-md);
+}
 
 /* ===== 分栏对齐（HUD「演示排版 → 分栏 → 栏内对齐」，见 lib/slideColumns.ts）=====
    来源唯一：Slideshow.tsx 已把「HUD 全局默认 + 页级 <!-- align: xxx -->」合成一个值，

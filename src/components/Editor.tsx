@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback, forwardRef, useImperativeHandle } from 'react'
-import { EditorView, keymap, lineNumbers, drawSelection, highlightActiveLine } from '@codemirror/view'
+import { EditorView, keymap, lineNumbers, drawSelection, highlightActiveLine, highlightActiveLineGutter } from '@codemirror/view'
 import { EditorState, Compartment, Extension, Transaction, Prec } from '@codemirror/state'
 import { markdown, markdownLanguage, insertNewlineContinueMarkup } from '@codemirror/lang-markdown'
 import { defaultHighlightStyle, syntaxHighlighting, indentOnInput, bracketMatching, codeFolding, foldKeymap } from '@codemirror/language'
@@ -25,6 +25,11 @@ import {
   savePastedImage,
 } from '../lib/docAssets'
 import { planHorizontalRule } from '../lib/horizontalRule'
+import type { SelectionFormatAction, SelectionFormatId } from '../lib/selectionFormats'
+import { detectSelectionFormats } from '../lib/selectionFormatState'
+import { isRangeStillValid, type DiffLine } from '../lib/inlineAI'
+import { findUniqueRange, pruneHistory, resolveDocKey, withHistory, type InlineAIHistoryRecord } from '../lib/inlineAIHistory'
+import { inlineDiffField, setInlineDiff } from '../lib/cm-inline-diff'
 import { frontMatterField, frontMatterLines } from '../lib/cm-frontmatter'
 import { headingFoldExtension } from '../lib/cm-heading-fold'
 import { slashMenuExtension, slashMenuState, showSlashMenu, hideSlashMenu, slashMenuAction } from '../lib/cm-slash-menu'
@@ -34,6 +39,7 @@ import { COLUMN_REGION_SNIPPET, COLUMN_REGION_CURSOR } from '../lib/slides'
 import { selectionToolbarExtension, type SelectionToolbarInfo } from '../lib/cm-selection-toolbar'
 import SlashMenu from './SlashMenu'
 import SelectionToolbar from './SelectionToolbar'
+import InlineAIPanel from './InlineAIPanel'
 import PreviewPane from './PreviewPane'
 import ContentWidthHandles from './ContentWidthHandles'
 import { getCurrentLang, translate, useI18n } from '../i18n'
@@ -165,6 +171,8 @@ export interface EditorRef {
   redo: () => void
   /** 聚焦编辑器（退出禅模式后把焦点还给正文） */
   focus: () => void
+  /** 在光标处打开文档内 AI 创作浮层（工具栏按钮 / 双击 Ctrl） */
+  openAIWrite: () => void
 }
 
 interface EditorProps {
@@ -177,6 +185,8 @@ interface EditorProps {
   onToast?: (message: string) => void
   /** App 主题 CSS 异步注入完成的版本号；用于重渲染 Mermaid 等取主题色的内容 */
   themeRevision?: number
+  /** App 级浮层（设置 / 快捷键 / 演示 / 阅读 / 导出等）打开时，收起划词浮栏 */
+  suppressSelectionToolbar?: boolean
 }
 
 
@@ -336,7 +346,7 @@ function taskListEnter(view: EditorView): boolean {
   return true
 }
 
-const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearchToggle, isSearchOpen: externalSearchOpen, layout: externalLayout, onCursorChange, onToast, themeRevision = 0 }, ref) => {
+const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearchToggle, isSearchOpen: externalSearchOpen, layout: externalLayout, onCursorChange, onToast, themeRevision = 0, suppressSelectionToolbar = false }, ref) => {
   const { t } = useI18n()
 
   const workspaceRef = useRef<HTMLDivElement>(null)
@@ -373,15 +383,97 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
   const searchInputRef = useRef<HTMLInputElement>(null)
   const [searchMatches, setSearchMatches] = useState<number>(0)
   const [searchIndex, setSearchIndex] = useState<number>(-1)
-  const { fontFamily, fontSize, lineHeight, currentTheme, showLineNumbers, wordWrap, spellCheck, liveAnimationMode, cursorStyle, mouseSpotlight, enabledPlugins, pluginConfigs } = useSettingsStore()
+  const { fontFamily, fontSize, lineHeight, currentTheme, showLineNumbers, wordWrap, spellCheck, liveAnimationMode, cursorStyle, mouseSpotlight, enabledPlugins, pluginConfigs, inlineAIShortcut } = useSettingsStore()
   const layout = externalLayout ?? 'visual'
   // 长生命周期的闭包（初始化 effect / 无依赖 useCallback）读 ref，避免拿到初始布局。
   const layoutRef = useRef<EditorLayout>('visual')
   layoutRef.current = layout
   const [slashMenuVisible, setSlashMenuVisible] = useState(false)
-  const [slashMenuCoords, setSlashMenuCoords] = useState({ left: 0, bottom: 0 })
+  const [slashMenuCoords, setSlashMenuCoords] = useState({ left: 0, top: 0, bottom: 0 })
   const [slashMenuQuery, setSlashMenuQuery] = useState('')
-  const [selToolbar, setSelToolbar] = useState<SelectionToolbarInfo & { visible: boolean }>({ visible: false, x: 0, y: 0, text: '', source: 'editor' })
+  const [selToolbar, setSelToolbar] = useState<SelectionToolbarInfo & { visible: boolean; formats: SelectionFormatId[] }>({
+    visible: false, x: 0, y: 0, text: '', from: 0, to: 0, source: 'editor', formats: [],
+  })
+  /** 浮栏最近一次显示的毫秒时间戳：用于忽略松手后紧跟着的收尾滚动 */
+  const lastShowAtRef = useRef(0)
+  /** 格式条动作的时间戳：这类选区/文档变化不应该把浮栏收起来 */
+  const formatActionAtRef = useRef(0)
+  /** 供只创建一次的 CM updateListener 读取浮栏可见性 */
+  const selToolbarVisibleRef = useRef(false)
+
+  /** 文档内 AI：当前要改写的选区快照（null = 浮层关闭）；create 模式没有选区 */
+  const [inlineAI, setInlineAI] = useState<{
+    text: string
+    from: number
+    to: number
+    x: number
+    y: number
+    baseY: number
+    boundLeft: number
+    boundRight: number
+    mode: 'rewrite' | 'create'
+    /** 划词技能直通：技能名 / 提示词 / 自动执行 */
+    skillName?: string
+    skillPrompt?: string
+    initialInstruction?: string
+    autoRun?: boolean
+  } | null>(null)
+
+  // 文档键：AI 会话历史按它归档（remote > path > tab，与编辑器去重同一套约定）
+  const docKey = useEditorStore((s) => resolveDocKey(s.tabs.find((t) => t.id === s.activeTabId)))
+
+  // 启动后裁剪一次历史（TTL / 单文档与全局上限 / 孤儿 tab 键）
+  const historyPrunedRef = useRef(false)
+  useEffect(() => {
+    if (historyPrunedRef.current) return
+    historyPrunedRef.current = true
+    const ids = new Set(useEditorStore.getState().tabs.map((t) => t.id))
+    withHistory((s) => pruneHistory(s, { activeTabIds: ids }))
+  }, [])
+
+  useEffect(() => {
+    selToolbarVisibleRef.current = selToolbar.visible
+  }, [selToolbar.visible])
+
+  /** 滚动 / 尺寸变化 / 点外 / 浮层打开时自动收起划词浮栏 */
+  useEffect(() => {
+    if (!selToolbar.visible) return
+    const hide = () => setSelToolbar((prev) => (prev.visible ? { ...prev, visible: false } : prev))
+
+    // 松手瞬间 CodeMirror 可能还在做收尾滚动，短暂忽略，避免刚出现就被收起
+    const onScroll = () => {
+      if (Date.now() - lastShowAtRef.current < 150) return
+      hide()
+    }
+    const onResize = () => hide()
+    // 浮栏自身的按钮、编辑器正文、预览正文都算「在选区内」
+    const inSelectionSurface = (target: EventTarget | null) =>
+      !!(target as Element | null)?.closest?.(
+        '.selection-toolbar, .cm-editor, .inline-ai-panel',
+      )
+    const onPointerDown = (e: PointerEvent) => {
+      if (!inSelectionSurface(e.target)) hide()
+    }
+    const onFocusIn = (e: FocusEvent) => {
+      if (!inSelectionSurface(e.target)) hide()
+    }
+    window.addEventListener('scroll', onScroll, true)
+    window.addEventListener('resize', onResize)
+    document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('focusin', onFocusIn, true)
+    return () => {
+      window.removeEventListener('scroll', onScroll, true)
+      window.removeEventListener('resize', onResize)
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('focusin', onFocusIn, true)
+    }
+  }, [selToolbar.visible])
+
+  // 打开搜索面板 / 斜杠菜单 / App 级弹窗时收起浮栏（快捷键打开的弹窗不产生 pointerdown）
+  useEffect(() => {
+    if (!(suppressSelectionToolbar || isSearchOpen || slashMenuVisible)) return
+    setSelToolbar((prev) => (prev.visible ? { ...prev, visible: false } : prev))
+  }, [suppressSelectionToolbar, isSearchOpen, slashMenuVisible])
   const lineNumbersCompartment = useRef(new Compartment()).current
   const lineWrappingCompartment = useRef(new Compartment()).current
   const themeCompartment = useRef(new Compartment()).current
@@ -566,6 +658,361 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
       : (viewRef.current ?? liveViewRef.current)
   }, [])
 
+  /* ---------- 文档内 AI（划词改写 / 光标处创作） ---------- */
+
+  /** 星芒点击：收起划词工具栏，打开改写浮层 */
+  const handleAskAI = useCallback((selection: { text: string; from: number; to: number }) => {
+    const view = activeView()
+    if (!view) return
+    setSelToolbar((prev) => ({ ...prev, visible: false }))
+    // 坐标直接从 CodeMirror 取，保证与当前选区一致（不依赖工具栏上一次的落点）。
+    const start = view.coordsAtPos(selection.from)
+    const end = view.coordsAtPos(selection.to)
+    const content = view.contentDOM.getBoundingClientRect()
+    const anchorY = end?.bottom ?? start?.bottom ?? content.top + 40
+    setInlineAI({
+      ...selection,
+      mode: 'rewrite',
+      x: start?.left ?? content.left + 16,
+      // 锚在选区末尾下方，避免默认盖住刚选中的第一行
+      y: anchorY,
+      baseY: anchorY,
+      boundLeft: content.left,
+      boundRight: content.right,
+    })
+  }, [activeView])
+
+  /** 划词技能（delivery = inline）：带上技能提示词直接打开改写浮层并自动执行 */
+  const handleInlineSkill = useCallback((payload: { text: string; from: number; to: number; name: string; prompt: string }) => {
+    const view = activeView()
+    if (!view) return
+    setSelToolbar((prev) => ({ ...prev, visible: false }))
+    const start = view.coordsAtPos(payload.from)
+    const end = view.coordsAtPos(payload.to)
+    const content = view.contentDOM.getBoundingClientRect()
+    const anchorY = end?.bottom ?? start?.bottom ?? content.top + 40
+    setInlineAI({
+      text: payload.text,
+      from: payload.from,
+      to: payload.to,
+      mode: 'rewrite',
+      x: start?.left ?? content.left + 16,
+      y: anchorY,
+      baseY: anchorY,
+      boundLeft: content.left,
+      boundRight: content.right,
+      skillName: payload.name,
+      skillPrompt: payload.prompt,
+      initialInstruction: payload.prompt,
+      autoRun: true,
+    })
+  }, [activeView])
+
+  /** 双击 Ctrl / 工具栏按钮：在光标处按指令创作（无选区模式） */
+  const openInlineAICreate = useCallback(() => {
+    const view = activeView()
+    if (!view) return
+    const head = view.state.selection.main.head
+    const coords = view.coordsAtPos(head)
+    const content = view.contentDOM.getBoundingClientRect()
+    const anchorY = coords?.bottom ?? content.top + 40
+    setSelToolbar((prev) => ({ ...prev, visible: false }))
+    setInlineAI({
+      mode: 'create',
+      text: '',
+      from: head,
+      to: head,
+      x: coords?.left ?? content.left + 16,
+      y: anchorY,
+      baseY: anchorY,
+      boundLeft: content.left,
+      boundRight: content.right,
+    })
+  }, [activeView])
+
+  const clearInlineDiff = useCallback(() => {
+    for (const view of [viewRef.current, liveViewRef.current]) {
+      if (view) view.dispatch({ effects: setInlineDiff.of(null) })
+    }
+  }, [])
+
+  const closeInlineAI = useCallback(() => {
+    clearInlineDiff()
+    setInlineAI(null)
+    // 关掉浮层后把焦点还给正文，避免下一次快捷键落在已卸载的输入框上
+    activeView()?.focus()
+  }, [clearInlineDiff, activeView])
+
+  // 文档内 AI 的快捷键：双击 Ctrl 打开 / 收起（设置里可关）。
+  // 快捷键是 toggle：浮层没开就打开；已经打开就收起 —— 不要求用户先去按 Esc。
+  // 浮层打开时焦点在浮层输入框里，所以「焦点在正文」的限制只对打开时生效。
+  useEffect(() => {
+    if (inlineAIShortcut === 'off') return
+    const inlineAIOpen = inlineAI !== null
+    let lastCtrl = 0
+    const toggleInlineAI = () => {
+      if (inlineAIOpen) closeInlineAI()
+      else openInlineAICreate()
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      const views = [viewRef.current, liveViewRef.current].filter((v): v is EditorView => !!v)
+      if (!views.length) return
+      // 打开时要求焦点在正文；收起时允许焦点在正文或浮层输入框里（浮层是 portal 到 body 的）
+      const active = document.activeElement
+      const focusInEditor = !!active && views.some((v) => v.dom.contains(active))
+      const focusInPanel = !!active && (active as Element).closest?.('.inline-ai-panel') != null
+      if (!focusInEditor && !(inlineAIOpen && focusInPanel)) { lastCtrl = 0; return }
+
+      // 双击 Ctrl：只认单独的 Ctrl 连按，任何其他按键都会打断（避免和 Ctrl+C 等组合冲突）
+      if (e.key !== 'Control' || e.repeat) { lastCtrl = 0; return }
+      const now = Date.now()
+      if (now - lastCtrl <= 420) {
+        lastCtrl = 0
+        toggleInlineAI()
+      } else {
+        lastCtrl = now
+      }
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [inlineAIShortcut, inlineAI, openInlineAICreate, closeInlineAI])
+
+  /** 对比原文：把 diff 交给编辑器在正文里就地展示；面板下移到 diff 卡片下方 */
+  const handleInlineDiff = useCallback((lines: DiffLine[] | null) => {
+    const view = activeView()
+    if (!view) return
+    if (!lines || !inlineAI) {
+      view.dispatch({ effects: setInlineDiff.of(null) })
+      if (inlineAI) setInlineAI((prev) => (prev ? { ...prev, y: prev.baseY } : prev))
+      return
+    }
+    view.dispatch({ effects: setInlineDiff.of({ from: inlineAI.from, to: inlineAI.to, lines }) })
+    requestAnimationFrame(() => {
+      const rect = view.dom.querySelector('.cm-inline-diff')?.getBoundingClientRect()
+      if (!rect) return
+      setInlineAI((prev) => (prev ? { ...prev, y: rect.bottom + 8 } : prev))
+    })
+  }, [inlineAI, activeView])
+
+  /**
+   * 把 AI 结果写回正文。
+   * - 替换：先校验选区内容没被改动；改动过则降级为「插入到选区末尾」，避免错位覆盖
+   * - 插入：落到选区末尾，按块级补空行
+   * 返回是否真的写入了文档。
+   */
+  const applyInlineAI = useCallback((kind: 'replace' | 'insert', text: string): boolean => {
+    const view = activeView()
+    const sel = inlineAI
+    if (!view || !sel) return false
+    const doc = view.state.doc.toString()
+    const current = doc.slice(sel.from, sel.to)
+
+    if (sel.mode === 'create') {
+      // 光标处创作：直接插到快照里的光标位置
+      const pos = Math.min(sel.to, doc.length)
+      view.dispatch({
+        changes: { from: pos, to: pos, insert: text },
+        selection: { anchor: pos + text.length },
+        scrollIntoView: true,
+      })
+      view.focus()
+      clearInlineDiff()
+      setInlineAI(null)
+      const lang = getCurrentLang()
+      onToast?.(`${translate(lang, 'aiInline.applied')} · ${translate(lang, 'aiInline.undoHint')}`)
+      return true
+    }
+
+    if (kind === 'replace' && isRangeStillValid(sel.text, current)) {
+      view.dispatch({
+        changes: { from: sel.from, to: sel.to, insert: text },
+        selection: { anchor: sel.from + text.length },
+        scrollIntoView: true,
+      })
+    } else {
+      // 插入到「选区末尾所在行」的下一段，避免从句子中间把原文劈开
+      const lineEnd = doc.indexOf('\n', sel.to)
+      const pos = lineEnd === -1 ? doc.length : lineEnd
+      const prefix = lineEnd === -1
+        ? (doc.endsWith('\n') ? '\n' : '\n\n')
+        : '\n\n'
+      const insert = `${prefix}${text}`
+      view.dispatch({
+        changes: { from: pos, to: pos, insert },
+        selection: { anchor: pos + insert.length },
+        scrollIntoView: true,
+      })
+    }
+    view.focus()
+    clearInlineDiff()
+    // 浮层正好压在写回位置上方，不关掉会挡住结果，也让人误以为撤销无效
+    setInlineAI(null)
+    const lang = getCurrentLang()
+    onToast?.(`${translate(lang, 'aiInline.applied')} · ${translate(lang, 'aiInline.undoHint')}`)
+    return true
+  }, [clearInlineDiff, inlineAI, onToast, activeView])
+
+  /**
+   * 把会话历史里的结果写回正文。存储的 from/to 不可信（文档可能已被外部修改），
+   * 一律按「选区原文在全文里唯一命中」判定：
+   * - 唯一命中 → 替换该处（最符合直觉：原文还在，用新结果换掉）；
+   * - 多处 / 未命中 / 创作记录 → 插到光标所在行的下一段，并提示降级。
+   */
+  const applyInlineAIHistory = useCallback((record: InlineAIHistoryRecord): boolean => {
+    const view = activeView()
+    if (!view || !record.result) return false
+    const doc = view.state.doc.toString()
+    const lang = getCurrentLang()
+    const range = record.originalSelection ? findUniqueRange(doc, record.originalSelection) : null
+
+    if (range) {
+      view.dispatch({
+        changes: { from: range.from, to: range.to, insert: record.result },
+        selection: { anchor: range.from + record.result.length },
+        scrollIntoView: true,
+      })
+      view.focus()
+      onToast?.(`${translate(lang, 'aiInline.applied')} · ${translate(lang, 'aiInline.undoHint')}`)
+      return true
+    }
+
+    // 降级：插到光标所在行的下一段（与「插入到下方」同一落点约定）
+    const pos = Math.min(view.state.selection.main.head, doc.length)
+    const lineEnd = doc.indexOf('\n', pos)
+    const at = lineEnd === -1 ? doc.length : lineEnd
+    const prefix = pos === 0
+      ? ''
+      : lineEnd === -1
+        ? (doc.endsWith('\n') ? '\n' : '\n\n')
+        : '\n\n'
+    const insert = `${prefix}${record.result}`
+    view.dispatch({
+      changes: { from: at, to: at, insert },
+      selection: { anchor: at + insert.length },
+      scrollIntoView: true,
+    })
+    view.focus()
+    onToast?.(
+      record.originalSelection
+        ? translate(lang, 'aiInline.historyApplyFallback')
+        : `${translate(lang, 'aiInline.applied')} · ${translate(lang, 'aiInline.undoHint')}`,
+    )
+    return true
+  }, [onToast, activeView])
+
+  // 切换布局后浮层失去锚点，直接关闭（生成中的请求由浮层卸载时取消）
+  useEffect(() => {
+    clearInlineDiff()
+    setInlineAI(null)
+  }, [layout, clearInlineDiff])
+
+  /** 划词格式条动作 → 编辑器命令（与主格式工具栏共用 insertMarkdown） */
+  const applySelectionFormat = useCallback((action: SelectionFormatAction) => {
+    formatActionAtRef.current = Date.now()
+    if (action.kind === 'link') {
+      // 链接：把选中文字包成 `[文字](url)` 并选中 url
+      const view = activeView()
+      if (!view) return
+      const { from, to } = view.state.selection.main
+      const text = view.state.sliceDoc(from, to)
+      const insert = `[${text}](url)`
+      const urlStart = from + insert.indexOf('](') + 2
+      view.dispatch({
+        changes: { from, to, insert },
+        selection: { anchor: urlStart, head: urlStart + 3 },
+      })
+      view.focus()
+      return
+    }
+    if (action.markdown === '\n```\n\n```\n') {
+      const view = activeView()
+      if (!view) return
+      const { from, to } = view.state.selection.main
+      if (to > from) {
+        const txt = view.state.sliceDoc(from, to)
+        const insert = `\`\`\`\n${txt}\n\`\`\``
+        view.dispatch({
+          changes: { from, to, insert },
+          selection: { anchor: from + 4, head: from + 4 + txt.length },
+        })
+      } else {
+        const insert = '\n```\n\n```\n'
+        view.dispatch({
+          changes: { from, to, insert },
+          selection: { anchor: from + 4, head: from + 4 },
+        })
+      }
+      view.focus()
+      return
+    }
+    // insertMarkdown 由 ref 暴露，用 ref 自身调用会因闭包拿到旧实现；这里直接走同一个视图。
+    const view = activeView()
+    if (!view) return
+    const { from, to } = view.state.selection.main
+    const selectedText = view.state.sliceDoc(from, to)
+    const markdown = action.markdown
+    const mode = action.mode
+    let insertText: string
+    let newFrom: number
+    let newTo: number
+    if (mode === 'wrap') {
+      if (selectedText) {
+        insertText = `${markdown}${selectedText}${markdown}`
+        newFrom = from + markdown.length
+        newTo = to + markdown.length
+      } else {
+        insertText = `${markdown}${markdown}`
+        newFrom = from + markdown.length
+        newTo = from + markdown.length
+      }
+    } else if (mode === 'prefix') {
+      if (selectedText) {
+        const lines = selectedText.split('\n')
+        const prefixed = lines.map((l) => `${markdown}${l}`).join('\n')
+        insertText = prefixed
+        newFrom = from + markdown.length
+        newTo = from + prefixed.length
+      } else {
+        insertText = markdown
+        newFrom = from + markdown.length
+        newTo = from + markdown.length
+      }
+    } else if (mode === 'ordered') {
+      if (selectedText) {
+        const numbered = numberOrderedLines(selectedText)
+        insertText = numbered
+        newFrom = from + (numbered.match(/^\s*\d+[.)]\s+/)?.[0].length ?? 0)
+        newTo = from + numbered.length
+      } else {
+        insertText = '1. '
+        newFrom = from + insertText.length
+        newTo = from + insertText.length
+      }
+    } else if (mode === 'tag') {
+      const cut = markdown.indexOf('><') + 1
+      const open = cut > 0 ? markdown.slice(0, cut) : markdown
+      const close = cut > 0 ? markdown.slice(cut) : ''
+      if (selectedText) {
+        insertText = `${open}${selectedText}${close}`
+        newFrom = from + open.length
+        newTo = newFrom + selectedText.length
+      } else {
+        insertText = markdown
+        newFrom = from + open.length
+        newTo = newFrom
+      }
+    } else {
+      insertText = markdown
+      newFrom = from + markdown.length
+      newTo = from + markdown.length
+    }
+    view.dispatch({
+      changes: { from, to, insert: insertText },
+      selection: { anchor: newFrom, head: newTo },
+    })
+    view.focus()
+  }, [activeView])
+
   useImperativeHandle(ref, () => ({
     replaceContent: (markdown: string) => {
       for (const target of [viewRef.current, liveViewRef.current]) {
@@ -573,6 +1020,7 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
       }
     },
     insertMarkdown: (markdown: string, mode?: 'wrap' | 'prefix' | 'ordered' | 'link' | 'tag' | 'block') => {
+      formatActionAtRef.current = Date.now()
       const view = activeView()
       if (!view) return
       const { from, to } = view.state.selection.main
@@ -757,7 +1205,10 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
     },
     focus: () => {
       activeView()?.focus()
-    }
+    },
+    openAIWrite: () => {
+      openInlineAICreate()
+    },
   }))
 
   /**
@@ -907,18 +1358,41 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
         autocompletion(),
         spellCheckCompartment.of(EditorView.contentAttributes.of({ spellcheck: spellCheck ? 'true' : 'false' })),
         highlightActiveLine(),
+        highlightActiveLineGutter(),
         highlightSelectionMatches(),
         codeFolding(),
         keymap.of(foldKeymap),
         headingFoldExtension,
         search(),
         slashMenuExtension(),
+        inlineDiffField,
         selectionToolbarExtension(
-          (info) => setSelToolbar({ ...info, visible: true }),
-          () => setSelToolbar((prev) => ({ ...prev, visible: false })),
+          (info) => {
+            lastShowAtRef.current = Date.now()
+            const v = viewRef.current
+            const formats = v && info.source === 'editor'
+              ? detectSelectionFormats(v.state.doc.toString(), info.from, info.to)
+              : []
+            setSelToolbar({ ...info, visible: true, formats })
+          },
+          () => setSelToolbar((prev) => (prev.visible ? { ...prev, visible: false } : prev)),
+          // 点格式条会改动正文与选区，但浮栏要留在原地（否则会闪一下再弹回来）
+          () => Date.now() - formatActionAtRef.current < 500,
         ),
         EditorView.updateListener.of((update) => {
           if (!update.docChanged && !update.selectionSet && update.transactions.length === 0) return
+          // 浮栏可见时，正文/选区一变就重新推导「已应用格式」（点格式条、撤销、手改标记都覆盖）
+          if (selToolbarVisibleRef.current) {
+            const { from, to } = update.state.selection.main
+            if (to > from) {
+              const next = detectSelectionFormats(update.state.doc.toString(), from, to)
+              setSelToolbar((prev) =>
+                prev.formats.length === next.length && prev.formats.every((id, i) => id === next[i])
+                  ? prev
+                  : { ...prev, formats: next },
+              )
+            }
+          }
           for (const tr of update.transactions) {
             for (const effect of tr.effects) {
               if (effect.is(showSlashMenu)) {
@@ -1067,11 +1541,31 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
         headingFoldExtension,
         search(),
         slashMenuExtension(),
+        inlineDiffField,
         selectionToolbarExtension(
-          (info) => setSelToolbar({ ...info, visible: true }),
-          () => setSelToolbar((prev) => ({ ...prev, visible: false })),
+          (info) => {
+            lastShowAtRef.current = Date.now()
+            const v = liveViewRef.current
+            const formats = v && info.source === 'editor'
+              ? detectSelectionFormats(v.state.doc.toString(), info.from, info.to)
+              : []
+            setSelToolbar({ ...info, visible: true, formats })
+          },
+          () => setSelToolbar((prev) => (prev.visible ? { ...prev, visible: false } : prev)),
+          () => Date.now() - formatActionAtRef.current < 500,
         ),
         EditorView.updateListener.of((update) => {
+          if (selToolbarVisibleRef.current) {
+            const { from, to } = update.state.selection.main
+            if (to > from) {
+              const next = detectSelectionFormats(update.state.doc.toString(), from, to)
+              setSelToolbar((prev) =>
+                prev.formats.length === next.length && prev.formats.every((id, i) => id === next[i])
+                  ? prev
+                  : { ...prev, formats: next },
+              )
+            }
+          }
           for (const tr of update.transactions) {
             for (const effect of tr.effects) {
               if (effect.is(showSlashMenu)) {
@@ -1602,9 +2096,35 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
           x={selToolbar.x}
           y={selToolbar.y}
           text={selToolbar.text}
+          from={selToolbar.from}
+          to={selToolbar.to}
           source={selToolbar.source}
+          activeFormats={selToolbar.formats}
           onPasteSelected={selToolbar.source === 'editor' ? handleSelectionPaste : undefined}
+          onFormat={selToolbar.source === 'editor' ? applySelectionFormat : undefined}
+          onAskAI={selToolbar.source === 'editor' ? handleAskAI : undefined}
+          onInlineSkill={selToolbar.source === 'editor' ? handleInlineSkill : undefined}
         />
+
+        {/* 文档内 AI：对选中内容改写 / 插入 */}
+        {inlineAI && (
+          <InlineAIPanel
+            anchor={{ x: inlineAI.x, y: inlineAI.y, boundLeft: inlineAI.boundLeft, boundRight: inlineAI.boundRight }}
+            mode={inlineAI.mode}
+            originalText={inlineAI.text}
+            documentText={content}
+            selectionOffset={inlineAI.from}
+            skillName={inlineAI.skillName}
+            skillPrompt={inlineAI.skillPrompt}
+            initialInstruction={inlineAI.initialInstruction}
+            autoRun={inlineAI.autoRun}
+            onApply={applyInlineAI}
+            docKey={docKey}
+            onApplyHistory={applyInlineAIHistory}
+            onDiff={handleInlineDiff}
+            onClose={closeInlineAI}
+          />
+        )}
 
         {/* 可视化栏：旧实时编辑器（CodeMirror + live widgets）。永远挂载，折叠只隐藏。 */}
         <div

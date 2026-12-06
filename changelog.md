@@ -1,8 +1,1134 @@
 # YiziMarkdown 开发日志
 
+## v0.4.7
+
+> **开发中**（2026-12-01 起）。
+
+### HTML 导出：移动端、页面搜索与品牌标识（2026-12-06）
+
+**需求**
+- 导出的 HTML 在手机上字号太小；需要页面内搜索；需要在传播时露出 YiziMarkdown 品牌。
+
+**实现**
+- 补 `<meta name="viewport">` 与响应式外壳：手机正文满宽、字号不低于 17px、代码块/表格可横向滚动；目录在 ≤900px 变为左侧抽屉。
+- 新增阅读工具栏：全文搜索（高亮、上下条、`Ctrl+F` / `Esc` / `Enter`）、目录、A-/A+ 字号、明暗切换、回到顶部；字号与明暗记忆在 localStorage。
+- Mermaid 图同时渲染亮色 / 暗色两版，导出页切换明暗时用 CSS 切换，避免暗色下保留亮色图的浅底浅字；PDF 固定使用亮色版。
+- 文末固定品牌 footer（仅 `YiziMarkdown` 文本链接，无图标/说明）+ 桌面目录卡片底部品牌链接，指向 `https://md.yizigpt.com` 并带 UTM；`<head>` 补 title / description / generator / OG 元数据。
+- 目录改为「固定标题 + 独立滚动列表」两层：标题不会被内容从背后顶开；目录过长时限制为 `min(58vh, 480px)` 的滚动卡片，不再一路顶到页面底部。
+- 目录随正文滚动同步：当前章节高亮（强调色左边线 + 淡底），并自动把当前条目滚到目录可视区内，样式与应用内预览一致。
+- 当前章节的高亮样式同时写入 builder 的 `SCREEN_CSS`，避免开发环境 `?inline` CSS 缓存导致脚本已经加上 `is-active`、页面却没有样式；导出页增加 `yizimarkdown-export-version = 2` 便于识别新文件。
+- PDF / 打印路径保持纯内容：不注入 reader CSS、搜索、工具栏和品牌 footer。
+- 新增 `src/styles/export-reader.css` 与 `src/lib/exportHtmlScript.ts`，导出仍为单文件、无外部依赖。
+
+**验证**
+- `tests/exportHtml.test.ts` 21 项通过；`tsc --noEmit`、`npm test` 829 项、`npm run build` 通过。
+- 用 Chrome 390×844 设备模拟检查：`scrollWidth = clientWidth = 390`，字号 20px，目录抽屉、搜索 3 条命中、字号 20→21→19、明暗切换、文末品牌 footer 均正常。
+- 用 40 条目录的桌面导出页检查：目录卡片高度 480px、内部滚动；滚动到「额外章节 15」时高亮同步为该项且目录内自动滚动 210px；标题栏始终在列表上方。
+- 用当前应用实际导出的 55 标题文档检查：滚动到第 21 个标题时仅一个 `is-active`，目录内自动滚动 312px，强调色内阴影 / 淡底 / 500 字重生效；判断新文件可看 `yizimarkdown-export-version = 2`。
+
+### Linux ARM64 与 tar 免安装包（2026-12-06）
+
+**需求**
+- 社区希望支持 ARM64 / AArch64 Linux，并提供 tar 包免安装方式。
+
+**实现**
+- CI 新增 `ubuntu-22.04-arm` 原生 ARM64 构建，产出 `arm64.deb`；与 x64 一样基于 Ubuntu 22.04，保持 glibc 2.35 兼容线。
+- 新增 `scripts/make-linux-tar.sh`：从 deb 中取出可执行文件与 `usr/lib/YiziMarkdown` 资源，组装成 x64 / arm64 `tar.gz`，附 `.sha256`。
+- 资源目录回退：Linux portable 运行时 Tauri 仍返回 `/usr/lib/YiziMarkdown`，但该目录不存在；现在只有目录真实存在时才写入 `RESOURCE_DIR`，否则回退到 exe 同级，tar 解压即可运行。
+- 发布工作流为两个 Linux 架构都上传 tar；ARM64 先发 deb + tar，AppImage 待 linuxdeploy 的 arm64 支持验证后再补。
+
+**验证**
+- `cargo check`、`tsc --noEmit`、`npm test` 823 项、`npm run build`（含首屏体积门禁）通过。
+- tar 脚本待 ARM64 runner 首次构建时验证。
+
+### 模板管理预览铺满设置面板（2026-12-06）
+
+**需求**
+- 设置 → 模板，选中模板后的预览固定 240px 高，内容多时只能看到一小段，没有利用设置面板的剩余高度。
+
+**实现**
+- 模板管理改用与 Skill 管理一致的布局：预览区用 `fill` 撑满面板剩余高度，左侧模板列表同步拉高，内容多时在预览区内滚动。
+- 编辑 / 新建模板时仍保持原有表单高度，只有查看预览时铺满。
+
+**验证**
+- 设置 → 模板选中「演示模式完全指南」，预览高度由 240px 提升到面板底部，内部可滚动；`tsc --noEmit`、`npm test` 823 项、`npm run build` 通过。
+
+### Linux：实时模式表格方向键无法换格（2026-12-01）
+
+**问题**
+- Linux 版在实时模式的表格里，聚焦单元格后按 ↑ ↓ ← → 不换格（Windows 正常）；Tab / Enter 也时好时坏。
+
+**原因**
+- 单元格是 Shadow DOM 里的 `contenteditable`，而「光标是否在文本边界」读的是 `window.getSelection()`：
+  - Chromium（Windows WebView2）对它只会返回锚在宿主上的空 Range，所以旧实现加了非标准的 `shadowRoot.getSelection()`；
+  - WebKit（Linux WebKitGTK / macOS）没有 `shadowRoot.getSelection()`，`window.getSelection()` 同样把选区重定向到 body ⇒ `td.contains(startContainer)` 永远 false ⇒ 方向键判定「不在边界」，一次都不换格。
+- 同一处根因还影响**写**光标：WebKit 上 `removeAllRanges() + addRange()` 传入 shadow 内的 Range 会直接把选区清空（实测 `rangeCount` 变 0），所以换格后光标也可能没有落点。
+
+**实现**
+- 新增 `src/lib/shadowSelection.ts` 统一读写 Shadow DOM 选区：
+  - 读：Chrome 走 `shadowRoot.getSelection()` → WebKit 走标准的 `Selection.getComposedRanges({ shadowRoots })` → Firefox 退回 `document` 选区（其本来就能穿透 shadow）。
+  - 写：Chrome 用 shadow 作用域的 `addRange()`；WebKit 改用 `setBaseAndExtent()`（`addRange()` 在 WebKit 会丢选区）。
+- 表格 widget 的 5 处调用点（点击落点、进入单元格、`placeCaretAt`、边界判定、格式化后恢复选区）改走该模块。
+- 边界判定抽成纯函数 `caretAtEdge`（`src/lib/tableCells.ts`）：读不到选区时一律不换格，避免用宿主上的假 Range 算出偏移 0 而乱跳。
+
+**验证**
+- 在 WebKitGTK 2.52.6 里用真实 Shadow DOM + contenteditable 验证：`getComposedRanges()` 能取到格内真实偏移；`setBaseAndExtent()` 落光标后再输入，字符出现在正确位置；`removeAllRanges()+addRange()` 确实会清空选区。
+- 在 Chromium（Blink，等同 Windows WebView2 路径）里跑同一组探针，确认 `shadowRoot.getSelection()` 分支仍被优先命中、光标读写与方向键判定与旧版一致，Windows 行为不变。
+- 新增 `caretAtEdge` 单测（折叠/非折叠、格内/格外、首尾边界、读不到选区），`npm test` 781 项通过；`tsc --noEmit`、`npm run build` 通过。
+
+### macOS 12：实时模式表格方向键仍无法换格（2026-12-01）
+
+**问题**
+- v0.4.7 的 Linux 修复上线后，macOS 12.7.6 上方向键依然不换格，Tab / Enter 换格后光标也没落在预期位置；单元格里选中文字点加粗 / 斜体同样无效（标记插到格首）。
+
+**原因**
+- 上一版假定「WebKit 都支持 `Selection.getComposedRanges()`」，实测 macOS 12.7.6 的 WKWebView（Safari 17.6 / WebKit 605.1.15）**根本没有这个 API**：
+  - `shadowRoot.getSelection()` → `undefined`；
+  - `Selection.getComposedRanges` → `undefined`（字典式和变参式都不存在）；
+  - `window.getSelection()` 把选区重定向成锚在 `BODY` 上的假 Range，`isCollapsed` 在有选区时也谎报 `true`。
+- 于是 `readShadowRange()` 落到最后一条「document 选区」分支，返回 `BODY` 上的假 Range ⇒ `td.contains(startContainer)` 恒为 false ⇒ 方向键判定「不在边界」，一次都不换格。
+- 反过来，**写**是好的：`setBaseAndExtent()` 落光标后输入，字符会出现在正确位置；`Selection.modify()` 和 `toString()` 也都是真的（只有 spec 的 `anchorNode` / `getRangeAt` 被重定向）。
+
+**实现**
+- `readShadowRange()` 的每条分支都加**落点校验**：Range 的 `startContainer` 必须先通过 `getRootNode() === shadow` 才算读到，否则试下一种写法；全都不是就返回 `null`。这样「读不到」变成可判定状态，而不再返回宿主 / `BODY` 的假 Range。
+- `getComposedRanges` 同时兼容字典式 `{ shadowRoots }` 和 Safari 17–18.1 的变参式 `getComposedRanges(shadow)`，各自校验。
+- 新增 `probeCaretEdge()`：读不到选区时用 `Selection.modify('extend', dir, 'character')` 向外扩一格，`toString()` 有内容 ⇒ 还能走（`interior`），没有 ⇒ 已在边界（`edge`）；扩到内容后用一次反向 `move` 把光标原样收回。有文本选区或引擎不支持 `modify` 时返回 `unknown`，把按键交回浏览器（例如用上下键收起选区）。
+- 判定逻辑抽成纯函数 `caretAtEdgeWithProbe()`（`src/lib/tableCells.ts`）：有快照按偏移判断；无快照时 `edge` 换格、`interior` 只让左右键放行原生移动（上下键仍按单行语义换格）、`unknown` 一律不换格。
+- 单元格格式化（`formatActiveCell`）在同样读不到 Range 时改用 `readShadowSelectedText()`：用 `toString()` 拿到的选中文字在格内 `indexOf` 定位，修掉「加粗插到格首」的问题。
+
+**验证**
+- 用系统自带 WKWebView（macOS 12.7.6）直接加载 dev server，`import('/src/lib/shadowSelection.ts')` 调用真实模块：
+  - `readShadowRange()` 返回 `null`（能识别「读不到」，不再给出假 Range）；
+  - 光标在 0 / 中间 / 末位时分别探测出 `edge` / `interior` / `edge`，且**探测前后光标位置不变**（随后插入字符落点均在探测前的位置）；
+  - 有选区时 `toString()` 取到真实选中文字（`world`），探测返回 `unknown`，且 `readShadowRange()` 仍为 `null`。
+- 新增 `caretAtEdgeWithProbe` 单测 4 组（edge / interior / unknown / 有快照时忽略探测），`npm test` 805 项通过；`tsc --noEmit` 通过。
+- Windows（Chromium）与新 Linux（WebKitGTK）走可读快照分支，`probeCaretEdge()` 不会被执行，行为与 v0.4.7 一致。
+
+### macOS 12：表格拖选没有高亮（看起来像「拖不动」）（2026-12-01）
+
+**问题**
+- 修好方向键后，macOS 12 上鼠标跨单元格拖选没有反应：单元格不变色，看起来像是选区根本没建立。
+
+**原因**
+- 拖选的 JS 逻辑本身是好的（在真机 WKWebView 里用合成鼠标事件验证，`r1c1..r2c2` 正确算出）。
+  问题在**高亮**：选中底色是 `color-mix(in srgb, var(--editor-accent) 18%, transparent)`，
+  而这台机器的 WKWebView 实测是 **WebKit 15.6 级别**（不是 Safari.app 的 17.6），
+  `CSS.supports('color','color-mix(…)')` 为 false —— 整条声明被丢掉，单元格一点变化都没有。
+- 同一个引擎版本还连带影响：悬停底色、`+` 按钮与表格右键菜单的 hover、属性面板 / 标题折叠的底色、
+  「加粗」档的光标（`color-mix` 失效后光标整块消失）。
+
+**实现**
+- 表格 widget 与属性面板的 Shadow DOM 样式改用 `@supports not (color: color-mix(…))` 整块兜底：
+  不支持时换成 `var(--editor-selection-bg)` / rgba 色块。
+  ⚠️ 不能用「先 rgba、再 color-mix」的层叠兜底：`color-mix` 里带 `var()` 属于「计算后无效」，
+  按规范该属性会被重置为初始值，连前面的兜底一起吃掉（实测踩过）。
+- 散落在 CodeMirror 主题对象与内联 style 里的几处（属性面板底色、标题折叠底色、加粗光标）
+  改为新增的 `supportsColorMix()`（`src/lib/cssFeatures.ts`）在 JS 里二选一。
+
+**验证**
+- 用系统 WKWebView 加载 dev server，`import('/src/lib/shadowSelection.ts')` 与真实 widget CSS 复现：
+  合成鼠标从 `r0c0` 拖到 `r1c1`，`window.getSelection` 状态正确，且选中单元格计算样式为
+  `rgba(0, 102, 204, 0.35)`（此前是 `transparent`）。
+- `npm test` 805 项通过；`tsc --noEmit`、`npm run build` 通过。
+
+**遗留**
+- 只剩**纯装饰**的几处没有兜底：主题纹理（`--texture-*` 的 repeating-gradient）、禅模式光晕/回弹环、
+  阅读器翻页闪光的 `@keyframes`。它们失效后就是不画那层纹理/动画，不影响任何可读性与状态判断。
+
+### macOS 12：`color-mix()` 全量兜底（2026-12-01）
+
+**范围**
+- 系统扫了一遍 `globals.css` 与 `reader.css` 里所有 `color-mix()`，把「失效后会看不见 / 分不清状态」的
+  全部补上 `@supports not (color: color-mix(…))` 兜底（装饰性纹理与光晕不动）：
+  - 编辑器：技能/标签胶囊、拖拽中的标签预览、front matter 行底纹、设置里的更新说明卡片描边、
+    下拉框键盘焦点环、禅模式滚动指示条。
+  - 文档内 AI 浮层：全部次要文字色（34%~66% 混透明 → 实心 `--sel-toolbar-text`）、
+    各种强调色淡底（skill / ctx active / history badge / history active / resize 把手 / chip 描边 /
+    主按钮 hover）、输入框占位符。
+  - EPUB 阅读器：外框与窗口控件、页码胶囊、HUD、脚注返回、菜单与分隔线、翻页步进器、跳转框、
+    目录当前项与悬停、正文代码块/引用/表头底色、进度条、封面阴影与各条装饰细线。
+
+**为什么不用层叠兜底**
+- 统一写在 `@supports not` 里。`color-mix()`（尤其带 `var()`）属于「计算后才无效」，
+  按 CSS 变量规范会把该属性重置为初始值，「先 rgba、再 color-mix」的写法会把兜底一起吃掉。
+
+**回归验证（Windows / Linux 不受影响）**
+- 在 Chromium（与 Windows WebView2 同引擎）里加载同一份 CSS：
+  - `CSS.supports('color','color-mix(…)')` = true；所有 `@supports not` 块**不生效**；
+  - 抽查计算样式仍是原始混色值：`.tab-drag-ghost` = `color(srgb 1 1 1 / 0.65)`、
+    `.inline-ai-meta` 文字 = `0.62` 透明、`.reader-frame` = `0.88`、阅读器菜单描边 = `0.65`、
+    阅读器 `pre` 底 = `0.06` —— 没有一条被兜底覆盖。
+- 在 Chromium 里跑选区读取的等价探针：`shadowRoot.getSelection()` 存在，`readShadowRange()`
+  返回快照（`inside=true`、`offset=3`），`probeCaretEdge()` 不会被调用 ⇒ 方向键走的是原可读分支。
+- Linux 的 WebKitGTK 2.52.6 支持 `color-mix()`（≥ 2.40 即有），`@supports not` 同样不生效；
+  `getComposedRanges()` 也走原来的可读分支。
+- `tsc --noEmit`、`npm test` 805 项、`npm run build`（含主题/文档门禁）通过。
+
+### macOS 12：实时模式「页面工作区」看不到底色（2026-12-01）
+
+**问题**
+- 设置里打开「实时模式 → 显示页面工作区」后，纸张四周没有工作区底色，纸张边框也看不见，
+  看起来像开关没生效。
+
+**原因**
+- 与拖选高亮同一个根因：`--live-workspace-bg: color-mix(in srgb, var(--editor-text) 7%, var(--editor-bg))`，
+  使用处是 `background: var(--live-workspace-bg)`。旧 WebKit 不支持 `color-mix()`，
+  该 token 代入后无效 ⇒ 属性被重置为初始值（透明）；`--live-page-border` 同理，边框也没了。
+- 顺带查出行内代码 / 代码块底色（`--code-inline-bg` / `--code-block-bg`）也是同一写法，同样失效。
+
+**实现**
+- 在 token 定义之后补一个 `@supports not (color: color-mix(…))` 块，按浅色 / 暗色分别给出等效 rgba：
+  工作区浅色 `rgba(128,128,128,0.10)`、暗色 `rgba(0,0,0,0.42)`；纸张边框浅色 0.35 灰、暗色 0.14 白；
+  行内代码 0.14 / 0.12，代码块 0.075 / 0.06。
+- 另外把**状态指示**类的失效点一并兜底：划词工具条格式按钮（底色 + 描边 + 已启用态）、
+  代码块语言标签与右上角控件（半透明 surface → 实心 surface）、已启用态强调色托底。
+
+**验证**
+- 用系统 WKWebView 加载真实的 `globals.css` 量计算样式：
+  - 浅色：工作区 `rgba(128,128,128,0.10)`、纸张底色白、纸张边框 `rgba(128,128,128,0.35)`；
+  - 暗色：工作区 `rgba(0,0,0,0.42)`、纸张 `rgb(30,30,30)`、边框 `rgba(255,255,255,0.14)`；
+  - 划词按钮 `rgba(74,158,255,0.12)` + 描边 `0.35`、已启用态 `0.10`；代码块标签/控件拿到实心 `rgb(248,248,248)`。
+- `tsc --noEmit`、`npm run build`（含主题/文档门禁）通过。
+
+### macOS 12：主题 token 里的 color-mix() 运行期求值（表头/目录/行内代码…）（2026-12-01）
+
+**问题**
+- 阅读模式的表格表头没有主题底色（白纸白格），实时模式表格右侧 / 底侧 hover 出来的「添加列 / 添加行」窄条是固定的蓝色，不跟主题。
+
+**原因**
+- 主题文件（`src-tauri/themes/*.css`）通过**运行期注入**生效，里面不少结构性 token 用 `color-mix()` 定义：
+  `--table-head-bg`（学术风暗色表头）、`--toc-bg`（55% surface 半透明）、`--inline-code-bg`、
+  `--editor-selection-bg` 等。旧 WebKit 不支持 `color-mix()` ⇒ token 代入后无效 ⇒ 表头/目录透明。
+- 主题文件是磁盘读进来注入的，不可能给 14 套主题各写一份 `@supports not` 兜底，CSS 层面无解。
+- 窄条那处是我上一轮写的兜底色（固定 `rgba(74,158,255,…)`），只保证「看得见」但丢了主题色。
+
+**实现**
+- 新增 `src/lib/themeColorMix.ts`：主题 CSS 注入后（`commitThemeStyles`）遍历其中带 `color-mix()` 的自定义属性，
+  **按浏览器算出的 computed 值**（`var()` 已代入、光暗分支已选中）做 `srgb` 预乘 alpha 插值，
+  结果以**内联样式**写回 `:root`（优先级高于主题类选择器，不需要 `!important`）。
+  - 不能直接拿主题 CSS 文本算：同一 token 在 `:root.theme-x` 与 `:root.theme-x.dark` 各写一次，
+    文本里最后一条不一定生效（实测踩到：浅色表头被算成暗色）。
+  - `currentColor`、非 `srgb` 颜色空间一律跳过（算出来会写死成探针颜色）。
+  - 只在不支持 `color-mix()` 的引擎上运行；现代引擎直接返回，不碰任何样式。
+- 顺带派生一组主题色淡色 token `--compat-accent-{6..86}` / `--compat-text-{4..35}`，
+  把上一轮 CSS 兜底里的固定 rgba 换成它们 —— 窄条、胶囊、划词按钮、AI 浮层淡底现在都跟随主题强调色。
+- 明暗切换（`<html>.dark`）后由 MutationObserver + `isDark` effect 重算。
+
+**验证（学术风 academic）**
+- 浅色：`--table-head-bg` = `#F0F7FF`（主题 surface，无需计算），表头 `rgb(240,247,255)`；
+  `--toc-bg` = `rgba(240,247,255,0.55)`；`--compat-accent-12` = `rgba(0,47,167,0.12)`。
+- 暗色：`--table-head-bg` = `rgba(25,36,62,1)`（= `#5a7ce3 9% + #131b2e` 的正确结果），表头同步；
+  `--toc-bg` = `rgba(19,27,46,0.55)`；`--compat-accent-12` = `rgba(90,124,227,0.12)`（跟随暗色主题强调色）。
+- 新增 `tests/themeColorMix.test.ts` 14 项纯函数单测；`npm test` 819 项通过；`tsc --noEmit`、`npm run build` 通过。
+
+### 阅读模式表头仍无底色 + 划词格式条默认有底色（2026-12-01）
+
+**问题**
+- 上一轮之后，阅读模式表格表头**仍然**没有主题底色。
+- 划词助手的格式条：每个格式图标默认就带一层底色，Windows / Linux 上是透明、只有 hover / 已启用才有底。
+
+**原因**
+- 表头：`--table-head-bg` 各主题都定义了，但只有一部分主题写了 `th { background: var(--table-head-bg) }`；
+  `liquidglass-prism`、`brocade` 等主题**只定义 token、不写规则**，于是落到 globals 的
+  `.editor-content th { background-color: var(--editor-surface) }` —— surface 接近纸色，看起来就是「没有主题色」。
+  跟 color-mix 无关，是取值入口选错了。
+- 格式条：上一轮我在 `@supports not` 兜底里给 `.selection-format-btn` 加了默认底色 + 描边，
+  但这个按钮的原设计是 `background: transparent`，只有 `.is-active` / `:hover` 才有底。
+
+**实现**
+- `.editor-content th` 改为 `background-color: var(--table-head-bg, var(--editor-surface))`：
+  统一由 token 出口，主题自己写了 `th` 规则时以更高特异性覆盖，没写的也能拿到主题表头色。
+  实时模式表格 widget 的 `th` 同样改成 `var(--table-head-bg, var(--editor-surface))`，两处观感一致。
+- 兜底块里删掉 `.selection-format-btn` 的默认底色与描边，只保留 `.is-active`（10%）与 `.is-active:hover`（18%）。
+
+**验证（系统 WKWebView + 真实主题 CSS）**
+- `liquidglass-prism`：`th` 底色 = `rgba(37, 99, 235, 0.07)`（其 token 值，修复前是纯 surface）。
+- `minimal` 浅色：token 由 color-mix 求值成 `rgba(229, 229, 229, 1)`，表头同步；暗色 `rgba(44, 44, 44, 1)`。
+- `.selection-format-btn` 默认：`background: rgba(0,0,0,0)`、`border-width: 0px`。
+- `npm test` 819 项、`tsc --noEmit`、`npm run build` 通过。
+
+### 换主题要好几秒（只发生在 macOS 12）+ 阅读模式（EPUB）表头无色（2026-12-01）
+
+**问题**
+- 切换主题在 macOS 上要等好几秒，像是卡死；Windows / Linux 是瞬切。
+- 阅读模式（EPUB 阅读器，`.yizi-reader`）的表格表头仍然没有主题色。
+
+**原因（已逐项实测定位）**
+- 阅读器表头：`.reader-content th { background: color-mix(in srgb, var(--reader-accent) 8%, transparent) }`，
+  旧引擎失效后上一轮兜底用的是**固定蓝色 rgba(74,158,255,0.08)**，既不是主题色、8% 也几乎看不见。
+- 换主题：把耗时拆开量了一遍（macOS 12 / WKWebView WebKit 15.6，约 4000 节点 + 40 小节文档）：
+  | 步骤 | 耗时 |
+  | --- | --- |
+  | 解析 40KB 主题样式表 | ~7 ms |
+  | 换 class + 我们的 color-mix 求值（批量读写后） | ~10 ms |
+  | 强制一次样式重算（`getComputedStyle`） | **700~1000 ms** |
+  | 只切换 `.dark`（**不换任何样式表**，仅变量变化） | **同量级 700~1000 ms** |
+  | 换一个页面里没有任何规则引用的 class | 1 ms |
+- 结论：慢的不是解析、也不是我们的逻辑，而是 **WebKit 15.6 在主题变量变化后对整个 DOM 的样式重算**。
+  同一份 DOM / 同一份 CSS 在 Chromium 上只要几十毫秒，所以 Windows / Linux 感觉是瞬切。
+  这也解释了为什么只切明暗（`.dark`）也慢 —— 变量一变，所有引用变量的规则都要重算。
+- 顺带验证过：把主题 CSS 里的 `color-mix` 全部替换成普通颜色、甚至**完全移除主题样式表**，
+  只切 `.dark` 仍然是同样的耗时 ⇒ 与 color-mix 兜底无关。
+
+**实现**
+- 阅读器兜底色改用主题派生的 `--compat-accent-*` / `--compat-text-*`（`--reader-accent` 本身继承
+  `--editor-accent`）：表头、引用块、目录当前项、进度条等全部跟随主题。
+- color-mix 求值改为**先读完再统一写**（读阶段零写入、一次 `getComputedStyle`；
+  颜色归一改用 canvas `fillStyle`，不碰 DOM），避免「边写边读」触发多次全量重算。
+- 曾试过「每个主题一份 `<style>` 常驻 + 打开设置时预热」，在纯节点页面上确实把 1.3s 降到 0.2s，
+  但在**真实文档**上没有改善（重算才是大头），反而让每次重算匹配更多规则 —— 已回退为单份样式表。
+
+**验证**
+- 阅读器表头：`minimal` 主题下 = `rgba(39, 39, 42, 0.08)`（= `#27272a` 强调色 8%），不再是固定蓝色。
+- 换主题耗时拆解见上表；应用层已无可省的同步工作。
+- `npm test` 819 项、`tsc --noEmit`、`npm run build` 通过。
+
+### 织锦黄：Linux 标题栏斜纹过粗且不均匀（2026-12-01）
+
+**问题**
+- Linux 版织锦黄主题的顶部标题栏斜纹明显比 Windows 粗：Windows 上是 2px 细线，Linux 上看是 4~6px 且宽窄不一致。
+
+**原因**
+- 纹路是 `repeating-linear-gradient(135deg, …2px/10px)` + `--toolbar-deco-size: auto`。WebKitGTK 对 `auto` 尺寸的重复渐变会先按小图栅格化再拉伸到元素尺寸，斜线边缘被插值糊开；Chromium（Windows WebView2）直接按元素尺寸绘制，边缘是硬边。同一份 CSS 只有 WebKit 变粗。
+- 实测 480×48 条带：Chromium 条纹横向宽度稳定 2~3px、无过渡像素；WebKitGTK 宽度在 3~6px 之间跳动，两侧各约 1px 的渐变过渡。
+
+**实现**
+- 改为显式整数 tile：`--toolbar-deco-size: 14px 14px`，周期 10px → 9.9px（14√2 ≈ 19.8 = 2 × 9.9），tile 对角线正好两个周期 ⇒ 平铺无缝；线宽 2px 与 8% 透明度保持不变。
+- 主题设计规范「设计指引」补一条：渐变纹路必须给显式整数 `background-size`，否则 WebKit 会把斜纹糊宽。
+- `check-themes.mjs` 新增第 13 项「纹路几何」：渐变/图案纹路写 `-deco-size: auto` 直接失败，写小数 px（Chromium 会重采样）告警；`tests/themeTokens.test.ts` 同步一条同源断言，`npm test` 阶段即可拦住。
+
+**验证**
+- 用真实 WebKitGTK 2.52.6 与 Chromium 分别渲染 480×48 条带逐像素比对：改动后两个引擎的条纹位置、数量、宽度一致（仅 231/232 的 ±1 舍入差），1x 与 2x 缩放均对齐；`check:themes`、`check:docs`、`check:docs-site` 通过。
+
+### 禅模式：页面工作区风格一并消隐（2026-12-01）
+
+**需求**
+- 实时模式开启「页面工作区」后再进禅模式，纸张页的边框与更深的工作区底色还在，背景仍分三层（工作区 / 纸张页 / 内容）。禅模式的核心是只留内容、整块背景统一，这层风格应当隐藏。
+
+**实现**
+- `globals.css` 禅模式段新增两条覆盖：`.app-container.zen-mode .cm-editor-container[data-workspace='true']` 的底色改成 `--editor-bg`（不再用派生的 `--live-workspace-bg`）；纸张页 `.cm-content::before` 的底色、边框、圆角全部压平。
+- 只改背景与描边，不动 padding / margin —— 正文位置仍逐像素不变，符合禅模式的既有铁律；退出禅模式后工作区自动恢复。
+
+**验证**
+- 用 `dist/` 编译后的真实 CSS + 最小 DOM 在 WebKitGTK 与 Chromium 分别渲染：未进禅模式时工作区底色 233（暗角处 241）、纸张页 255、边框可见；加 `zen-mode` 后整行统一 255，边框与分层都消失，两引擎结果一致。
+- `tests/zenMode.test.ts` 新增断言锁住这两条规则（防止后续重构把「禅模式压平工作区」改掉）；`npm test` 795 项通过。
+
+### 对话输入区：文本胶囊强制单行 + 超宽省略（2026-12-01）
+
+**问题**
+- 划词「添加到对话」插入的文本胶囊，如果选中文本首行很短（后面跟空行或长段落），胶囊内部会换行，把胶囊撑成多行、顶高整个输入区。
+
+**原因**
+- 胶囊渲染在 `.ai-chat-editor` 里，那个容器是 `white-space: pre-wrap`；胶囊文案直接取选中文本前 20 个字符，其中的 `\n` 在胶囊内部变成真换行。
+- 胶囊是 `inline-flex`，既没有 `nowrap` 也没有宽度上限，名称 span 默认可换行、可被压到任意窄。
+
+**实现**
+- 新增 `src/lib/capsuleLabel.ts`：把连续空白（换行 / 制表符 / 缩进）压成单个空格，再截到 8 个字符 —— 完整文本仍存在 `capsuleTextMap` 里，hover 预览气泡不受影响。
+- CSS：`.skill-tag` 加 `white-space: nowrap`、`flex-wrap: nowrap`、`max-width: min(100%, 240px)`、`box-sizing: border-box`；`.skill-tag-name` 加 `min-width: 0` + `overflow: hidden` + `text-overflow: ellipsis`，超宽即省略号。
+
+**验证**
+- 用 `dist/` 编译后的 CSS 在 WebKitGTK 与 Chromium 渲染：长文本胶囊宽度正好 240px、高度 24px（单行），名称 `scrollWidth 504 > clientWidth 191`（省略号生效）；容器缩到 180px 时胶囊跟着缩到 150px、仍单行；短技能名不受影响（无省略号）。
+- 新增 `tests/capsuleLabel.test.ts` 4 组断言（压平空白 / 空串 / 截断 / 截断后无换行），`npm test` 799 项通过。
+
+### 对话输入区：胶囊不再从第二行开始（2026-12-01）
+
+**问题**
+- 往对话输入区添加文本胶囊时，首行空着，胶囊从第二行排起。
+
+**原因**
+- contenteditable 里把文字删干净后，浏览器会留下一个 `<br>`（WebKit 与 Chromium 都如此）。胶囊直接 `appendChild` 就落在它后面 ⇒ 第一行只剩一个光标。
+- 上一版之前胶囊本身会换成多行，这个空行不明显；胶囊压成单行后，这行残留就显形了。
+
+**实现**
+- 新增 `resetEmptyEditor`：插入胶囊前，若输入区既没有真实文字（忽略 NBSP 与空白）也没有任何胶囊，先清空残留节点再插入；有文字或已有胶囊时完全不动。
+
+**验证**
+- WebKitGTK + Chromium 实测：残留 `<br>` 时旧逻辑胶囊 `top = 39`（第二行），清理后 `top = 13`（第一行）；输入区有文字时不清空、文字保留。
+
+### 设置 · Skill 管理：预览区铺到面板底部（2026-12-01）
+
+**需求**
+- Skill 管理里点选技能后，右侧 Markdown 预览固定 240px 高，面板底部大片空白，长内容要挤在小框里滚动。
+
+**实现**
+- `MarkdownEditPreview` 新增 `fill` 模式：去掉固定的 min/max 高度，改用 `flex: 1 1 0%` 撑满父级剩余高度，内容超出时在预览区内部滚动。
+- Skill 管理页改为 flex 列：滚动容器、标题区与列表/预览这一行逐层 `flex-1 min-h-0`；左列技能列表由固定 320px 改为跟随整行高度；右侧元信息保持自然高度，预览 `fill`。
+- 列表/预览行保留 260px 最小高度：窗口很矮时退回整页滚动，不会把预览压没。编辑态（表单）仍走原来的文档流布局。
+
+**验证**
+- 用 `dist/` 编译后的 CSS 在 WebKitGTK 复刻同一套 DOM：760px 高的设置面板里，预览高度从 240px 变为 552.6px，底边距面板底部只剩 16.7px（滚动容器 12px + 区块底距 4px）；面板高度缩小时按 260px 最小高度回落为整页滚动。
+
+### 文件关联：跨版本持久化 + 扩展名补齐（2026-12-01）
+
+**问题**
+- 每次升级新版本都要重新在设置里关联一次 EPUB 阅读器 / Markdown 编辑器；另外关联只覆盖 `.md`，`.markdown` 等常见后缀不在清单里。
+
+**原因**
+- Linux：`xdg-mime default` 写的是 `~/.config/mimeapps.list`，文件本身跨版本保留；但 desktop 条目 ID 会随安装形态变化 —— AppImage 换文件名后集成出的 `.desktop` 名字变了，旧 ID 指向不存在的条目，关联看起来就「丢了」。deb 的安装路径稳定，不受影响。
+- Windows：注册表里存的是 `shell\open\command` 的**绝对 exe 路径**，便携版换目录 / 换文件名后旧路径失效；而 `is_*_associated` 只检查扩展名指向哪个 ProgID，看不出路径已陈旧，所以界面仍显示「已关联」。
+- 之前没有记住「用户开过关联」，升级后程序无从自动恢复。
+
+**实现**
+- 设置新增 `assocMarkdown` / `assocEpub` / `assocAppliedVersion`（settings v32）：开关生效后以当前版本记录意图。
+- 启动自愈：用户开过关联、且 `assocAppliedVersion` 与当前版本不同时，重放一次注册 —— 只在新版本第一次启动时动作，不会每次启动抢系统默认；失败静默，下次启动再试。
+- Windows `is_md_associated` / `is_epub_associated` 增加命令路径校验：注册的 exe 路径不是当前进程即视为未关联，自愈会把新路径写回去。
+- Markdown 扩展名从 `md` 补齐为 `md / markdown / mdown / mkd / mkdn / mdwn`，同步到 `tauri.conf.json`（安装包）、Windows 注册表循环、打开对话框、模板列表、侧栏过滤与文件选择框。
+- Linux 说明：shared-mime-info 只把 `.md / .markdown / .mkd` 映射到 `text/markdown`，其余后缀在该平台要等系统 MIME 支持才会生效；清单保留以保证跨平台一致。
+
+**验证**
+- 新增 `tests/fileAssociations.test.ts`：锁住安装包 / Windows 注册表 / 侧栏三处扩展名清单一致，并要求 `.md`、`.markdown` 不得缺席。
+- 本机复核：`~/.config/mimeapps.list` 的 `[Default Applications]` 中 `text/markdown` 与 `application/epub+zip` 均指向 `YiziMarkdown.desktop`；`/usr/share/applications/YiziMarkdown.desktop` 的 `MimeType` 同时含这两个类型。
+- `cargo check`、`tsc --noEmit`、`check:i18n`、`check:docs`、`npm test`（801 项）通过。
+
+### 阅读模式：隐藏「书卷翻页」动画（2026-12-01）
+
+**问题**
+- 阅读模式 HUD 里的「翻页动画 → 书卷翻页」实测观感很差（三端都不好）：书叶被切成 12 条竖带再逐帧算折角，
+  在旧引擎上帧率不稳、纸面出现撕裂/锯齿，翻到一半还会和落定页错位。
+
+**实现**
+- `READER_ANIMS` 不再包含 `flip`：HUD 菜单只剩「水平滑动 / 淡入淡出 / 轻微缩放」三项。
+- 旧存档迁移（settingsStore v33）：`readerAnim === 'flip'` 回退到默认动画（水平滑动）；
+  即使存档被手工改回 `flip`，Reader.tsx 也按默认动画播放。
+- 3D 实现整段删除（不是仅隐藏）：`Reader.tsx` 里的书叶条带/折角渲染、逐帧 `rotateY` 计算、
+  `FLIP_MS`/`LEAF_STRIPS` 常量，以及 `reader.css` 里约 130 行 `.reader-flip*` / `.reader-leaf*` /
+  `.reader-dogear` 样式与相关 keyframes。
+- `reader.animFlip` 文案键从 16 个语言包里一并清除；`ReaderAnim` 类型收紧为 `slide | fade | zoom`，
+  `RETIRED_READER_ANIMS` 只用于迁移判断。
+
+**验证**
+- `tests/readerAnimation.test.ts` 新增用例：`READER_ANIMS` 不含 `flip`、`isReaderAnim('flip')` 为 false、
+  下线项仍保留 i18n 键。
+- `npm test` 819 项、`tsc --noEmit`、`npm run build`（含 i18n 门禁）通过。
+
+### 演示模式：macOS 进出演示的窗口状态不对（2026-12-01）
+
+**问题**
+- 演示模式在 macOS 上进出逻辑不对：
+  - 从普通小窗口进入演示 → 期望全屏演示、退出回原窗口；
+  - 从全屏窗口进入演示 → 期望保持全屏、退出仍回全屏窗口。
+  Windows / Linux 符合上述行为，macOS 不符合（实际表现：进入演示后仍是小窗口；
+  中途试过「铺满屏幕」的伪全屏，结果是先显示演示层、停顿一段才慢慢放大，而且菜单栏/程序坞还在）。
+
+**原因（两条 macOS 硬限制）**
+1. **WKWebView 不支持 HTML5 元素全屏**：实测 macOS 12 的 WKWebView 里
+   `document.documentElement.requestFullscreen` 是 `undefined`。Windows/Linux 的「全屏」一直走 HTML5，
+   所以在 mac 上从来没生效过。
+2. **无边框窗口的原生全屏不可靠**：本应用窗口是 `decorations: false`。AppKit 实测 borderless
+   （styleMask=0 或仅 resizable）窗口 `toggleFullScreen` 前后 styleMask / frame 都不变；
+   tao 虽然会在切换前临时补 `Titled | Resizable` 掩码，实测这台机器上仍未真正进入全屏，
+   而且 tao 的 `is_fullscreen` 是共享状态、动画开始前就报 true，不能拿它判断。
+3. 退出逻辑：`requestExit()` 一律 `exitFullscreen()`；快照的 `fullscreen` 只查原生，
+   漏掉 Windows/Linux 的 HTML5 全屏。
+
+**成熟方案（本次采用）**
+- 用 Tauri v2 内置的 **`set_simple_fullscreen`**（tao 的 "pre-Lion fullscreen"）：
+  - 进入：记住窗口 frame → 隐藏标题栏 → 把 frame 设为屏幕大小 → 通过
+    `NSApplication.presentationOptions` 设 `AutoHideMenuBar | AutoHideDock`（菜单栏、程序坞自动隐藏）；
+  - 退出：还原 frame 与 presentationOptions。
+  - 没有系统原生全屏那段 Space 切换动画（不会「先卡一下再放大」），也不需要窗口带标题栏，
+    正好适配无边框窗口。参考：Tauri v2 `Window.setSimpleFullscreen`（pre-Lion fullscreen）、
+    tauri#15823（borderless macOS 窗口全屏问题）。
+- 只在 macOS 走这条路；Windows / Linux 保持 HTML5 全屏。权限补 `core:window:allow-set-simple-fullscreen`。
+- 退出语义：进入前是全屏 ⇒ 只关覆盖层、保持全屏；否则退出全屏还原窗口。
+  快照的 `fullscreen` 改为 DOM ∪ 原生 ∪ 简易全屏并集。
+- `windowStateStore` 增加 `simpleFullscreen` 标记，`isFullscreenActive()` 与演示的
+  「全屏丢失」检测都把它算作全屏（否则简易全屏引起的 resize 会被误判成退出）。
+- 卸载清理按挂载序号延迟执行，避让 StrictMode 双挂载。
+
+**验证**
+- AppKit 实测：borderless / resizable-only 窗口 `toggleFullScreen` 无效；titled+resizable 有效。
+- WKWebView 实测：`requestFullscreen` 为 `undefined`。
+- `npm test` 823 项通过（含 `tests/fullscreenPolicy.test.ts`）、`tsc --noEmit`、`npm run build`、`cargo check` 通过。
+- macOS 真机待复核：小窗→演示（应立即铺满、菜单栏/程序坞收起）→退出回原尺寸；
+  全屏→演示→退出仍全屏；演示中按 F；Esc 退出。
+
+### 演示模式：macOS 方向键不翻页 + 进入时的卡顿（2026-12-01）
+
+**问题**
+- macOS 上演示模式里滚轮能翻页，方向键（← →）完全没反应。
+- 点「演示」后会先显示演示层、停顿一下，窗口才开始变成全屏。
+
+**原因**
+- 方向键：演示覆盖层本身不可聚焦，键盘焦点仍留在下面的 CodeMirror 里；再加上
+  `set_simple_fullscreen` 会改窗口样式掩码（去掉 titled），WKWebView 有概率丢掉
+  第一响应者 —— 表现就是「鼠标事件（滚轮/点击）正常、键盘事件收不到」。
+- 卡顿：进入演示时先 `setIsSlideshow(true)` 渲染整副 deck，挂载后的 effect 才去调全屏；
+  而全屏前还要等下 `get_platform` 的 IPC 结果。窗口放大被排在渲染之后。
+
+**实现**
+- 覆盖层根节点 `tabIndex={-1}` 并 `focus()`：挂载时、全屏切换完成后再各收一次焦点
+  （320ms 兜底一次）；CSS 去掉焦点框。
+- `set_simple_fullscreen(true)` 之后显式 `plugin:window|set_focus` + `window.focus()`，
+  把第一响应者还给窗口与网页层。
+- 演示的 `keydown` 改到 **capture 阶段**监听：方向键等翻页键优先于下层编辑器 keymap，
+  避免焦点意外留在编辑器里时被 CodeMirror 先吃掉。
+- 进入演示的入口（开始/续播/指定页）改成**先 `enterFullscreen()`、再 `setIsSlideshow(true)`**：
+  窗口放大与 deck 渲染并行；重复调用幂等（快照幂等，已全屏时直接返回）。
+- `get_platform` 在 App 启动时预热（`prewarmFullscreenPlatform()`），不再占用点击后的关键路径。
+
+**验证**
+- `npm test` 823 项、`tsc --noEmit`、`npm run build` 通过。
+- macOS 真机待复核：进入演示应立刻铺满（菜单栏/程序坞收起）、方向键与滚轮都能翻页、
+  Esc 退出回原窗口。
+
+### 演示模式：左下角章节/页码被页面盖住，只在换页时闪现（2026-12-01）
+
+**问题**
+- 演示画面左下角的「当前章节 + 页码」平时看不见，只有在翻页动画过程中才会闪一下。
+
+**原因**
+- 页脚 `.ys-footer` 与进度条 `.ys-progress` 原本写在 `.ys-canvas` **内部**。画布带
+  `transform: translate(-50%,-50%) scale(...)`（按窗口缩放），而每一页 `.ys-slide` 是
+  `will-change: transform, opacity` 的合成层。
+- 在 WebKit（macOS）上，画布内的 `position: fixed` 元素会被页面合成层盖在下面：
+  静止时不绘制，只有在翻页导致页面层重绘的瞬间才偶然透出来 —— 与实测现象完全一致。
+- 用「把页脚临时涂成红色 + 截图数红像素」的方式验证：1680×924 视口下静止时
+  红像素 **0/1278**（完全没画出来）；把页脚移出画布后同一位置 **449/770**，连续三次
+  截图稳定可见。900×700 小视口下因为画布被缩小，偶发可见 —— 所以表现为「时有时无」。
+
+**实现**
+- 把 `.ys-footer` / `.ys-progress` 移出 `.ys-canvas`，与 HUD 同级挂在 `.yizi-slideshow` 下：
+  它们是**界面外壳**，本就不该跟着画布缩放，也不该参与页面的合成层排序。
+- 位置改为视口定位（`bottom: 14px; left: 24px`，与 HUD 的 16/24 对齐），字号不再随画布缩放。
+
+**验证**
+- 上述像素验证（移动前 0/1278 → 移动后 449/770，连续三次稳定）。
+- `npm test` 823 项、`tsc --noEmit`、`npm run build` 通过。
+
 ## v0.4.6
 
-> **开发中**：任务列表输入法 NBSP 修复。用户向说明待发布时整理。
+> **2026-11-30 发布**。用户向说明见 `docs/changelog/CHANGELOG-V0.4.6.md`。
+>
+> **本版重点**：实时模式页面工作区、多屏演示、演示进度续播、13 套主题整体优化。
+
+### 实时模式「页面工作区」（2026-11-30）
+
+**需求**
+- 很多用户习惯 Word / WPS 的编辑工作区：纸张页居中，四周有与页面不同的底色。希望实时模式也提供类似观感，并在设置 → 实时模式中可开关；只针对实时模式，源码模式不变。
+
+**实现**
+- `settings.livePageFrame`（默认关）持久化字段；设置 → 实时模式新增「页面工作区」开关，恢复默认时与动画方案一起复位。
+- 实时模式下给 `.cm-editor-container` 加 `data-workspace="true"`；工作区底色 `--live-workspace-bg` 由 `--editor-text` / `--editor-bg` 派生，暗色单独加深，页面边框同样走令牌，随主题与明暗自动变化。
+- 纸张页由 `.cm-content` 的伪元素绘制（背景、圆角、边框），正文上下各加 32px 内边距、页面卡片再向内缩 32px，四周统一露出工作区；旧版残留下来的 `.cm-content` 整块背景（会在页面顶部形成一条白色浮层）已删除。行号 gutter 不参与这套留白，因此与源码模式完全一致，滚动条也仍在编辑区右缘。切换开关 / 视图后主动 `requestMeasure()`，避免行位置沿用旧测量结果。
+- 16 个界面语言补充 `settings.livePageFrame*` 文案；帮助文档与 changelog 同步。
+
+**验证**
+- `tsc --noEmit`、`check-i18n --strict` 通过；实时模式 / 源码模式、亮暗主题实测；行号与滚动条位置符合预期；`npm test` 778 项、`npm run build` 通过。
+
+### 织锦黄恢复为正式主题 + 单独校准（2026-11-30）
+
+**需求**
+- 恢复此前移出的织锦主题，作为正式预设，中文名「织锦黄」；今天其他主题的优化没有覆盖它，需要单独做一次完整校准。
+
+**实现**
+- `brocade.css` 从 `scripts/theme-samples/` 回到 `src-tauri/themes/`，在 `builtin.json` 注册为「织锦黄」，排杂志感之后；预览描述「锦缎纹样、琥珀金线」。
+- 保留标题栏纹路 / 流光（斜纹 + 金线左→右扫光），强度略降（工具栏 12% → 8%），避免抢正文；按反馈去掉标签栏网格、侧栏点阵、状态栏纸纹与状态栏扫光，这三处保持纯色。
+- 令牌补齐：`--strong-color / --em-color / --marker-color / --inline-code-* / --code-pre-* / --table-head-fg / --on-accent` 亮暗各一套；亮色侧栏文字 `#6b6150`、代码注释 `#675e4c`，暗色侧栏 `#95886f`、注释 `#a2977d`，四项对比度门禁从失败转为通过。
+- 标题改用宋体类衬线栈（`--font-heading`），H1 2.35em 起逐级递减，与杂志感、打字机区分；正文仍为无衬线。
+- 设置迁移 v28 不再把 `brocade` 回退到默认主题（主题已恢复）；`themeTokens` 由 12 个主题改为 13 个，样本断言改为正式文件断言。
+- 官网主题墙、帮助页与 16 份 README / 欢迎文档 / 帮助文档 / 主题规范同步为 13 套。
+
+**验证**
+- `check-themes --strict` 0 失败 0 告警；`themeTokens` 通过。
+
+### 官网主题截图与帮助文档同步（2026-11-30）
+
+**需求**
+- 官网主题墙/帮助页的截图还是旧配色（活力橙、荔枝红、薄荷冰沙、自然风、杂志感），樱花粉只有占位图；图片要求统一 WebP 以控制体积。首轮 1141×600 截图在宽屏下预览内容太少，需要提高窗口分辨率重拍。
+
+**实现**
+- 13 套主题全部按 v0.4.6 的实际配色重拍：欢迎文档 + 并排视图、侧栏大纲、窗口 1920×1080，2× 渲染后用 ImageMagick 缩到 1920×1080、WebP q82（单张约 160–180 KB）。预览区从「标题 + 一段」扩展到「标题 + 四段正文 + 小标题 + 表头」，更适合宽屏展示。
+- `website/assets/js/main.js` 主题墙改为当前 13 套与真实强调色/描述；帮助页主题卡换成新截图，删除临时占位 SVG。
+- 删除已下线主题的 4 张截图（facebook / matrix / sunset / tech），`website/screenshots/` 现在正好 13 张。
+- 顺带修掉 `welcome.md` / `help.md` 里仍是 15 套的主题表与目录树（此前只同步了 README），并同步 `src-tauri` 副本。
+
+**验证**
+- `check-docs` / `check-docs-site` / `check-themes --strict` 通过；`npm test`、`tsc --noEmit`、`npm run build` 通过。
+
+### 划词工具条 / 文档内 AI 浮层跟随主题（2026-11-29）
+
+**问题**
+- 划词工具栏与文档内 AI 浮层的 `--sel-toolbar-*` 在 globals 里是写死的亮色值（白底 `#333` 文字、`#0066cc` 强调），主题即使声明过也在令牌化时被当成重复项删掉 ⇒ 无论哪个主题，图标激活态、已应用格式、AI 面板按钮始终是蓝色；暗色下浮层也仍是白底。
+
+**实现**
+- `--sel-toolbar-bg/text/border/hover/accent` 改为 `var(--editor-bg/text/border/hover/accent)`，随主题与明暗一起变化；移除 `.selection-toolbar` 的 `color-scheme: light`。
+- `--sel-toolbar-*` 从门禁的「明暗无关」豁免中移除：主题若要自定义，需亮/暗各声明一次；默认无需声明。
+- 规范 §4.6 / §6.1 / 附录同步。
+
+**验证**
+- `check-themes --strict` 0 失败 0 告警；`npm test` 774 项、`tsc --noEmit`、`check:docs` / `check:docs-site` 通过。
+
+### 主题：精简为 12 套 + 新增樱花粉（2026-11-29）
+
+**需求**
+- 15 套预设里 5 个蓝色、4 个暖棕，色相重复且维护成本高；从「场景 + 色相覆盖」角度精简并补齐空档。
+
+**实现**
+- 移除 `facebook`（品牌仿制）、`tech`（与 academic/liquidglass 蓝色重复）、`matrix`（与 cyberpunk 霓虹角色重复）、`sunset`（与 magazine/typewriter 暖棕重复）；文件移入 `scripts/theme-samples/`，存档 v29 迁移到 academic / cyberpunk / vibrant。
+- `minimal` 改为无彩色（石墨黑强调、黑白灰令牌），不再占用蓝色名额。
+- `magazine` / `typewriter` 配色重新定位：杂志感改为「白纸 + 酒红衬线」，复古打字机保留「米黄稿纸 + 金棕墨带」；强调色 ΔE 从 23.8 拉到约 51，纸色一白一黄、墨水一红一金。
+- 新增 `sakura`（樱花粉，H339），补齐粉色空档；薄荷同时从 H168 调到 H185（冰青），与森林绿的自然风拉开。均含完整亮/暗令牌、状态栏/按钮白字与圆角表格。
+- 12 套主题色相分布：17/43 暖、143/185 绿、201 霓虹、221/223 蓝、276 紫、339 粉、352 酒红、356 荔枝红、minimal 中性。
+
+**最终清单（12）**
+- 学术蓝 `academic`、活力橙 `vibrant`、极简风 `minimal`、杂志感 `magazine`、自然风 `nature`
+- 液态玻璃 Prism `liquidglass-prism`、荔枝红 `lychee`、紫罗兰 `violet`、赛博朋克 `cyberpunk`、薄荷冰沙 `mint`
+- 复古打字机 `typewriter`、樱花粉 `sakura`
+
+**验证**
+- `check-themes --strict` 0 失败 0 告警；`themeTokens` 50 项通过；12 个主题均通过结构/对比度/圆角检查。
+
+### 主题系统：15 个预设主题全量审计与令牌化重构（2026-11-29）
+
+**问题（审计结论）**
+- 暗色语法高亮沿用浅色 GitHub 调色板：字符串在深底上只有 **1.3–1.6:1**，14/16 主题代码几乎不可读。
+- 16 个主题都没声明 `--on-accent`，而 `.settings-btn-primary` 写死白字 ⇒ 亮色 mint 2.54:1、暗色普遍 <4.5。
+- 12 条空规则、15 条重复暗色覆盖（matrix/sunset/typewriter 各 5）、46 条与 globals 逐字重复的规则、312 条重复属性、12 条被内联样式覆盖的死 `max-width`。
+- 规则内 **415 处**字面色；14 个主题只覆盖基础层，`--code-*` / 散文令牌基本空缺。
+- 7 个 `builtin.json` swatch 与 CSS 不一致；5 处侧栏弱化文字 <4.5:1。
+
+**实现**
+- `globals.css`：`.dark` 补整套 GitHub Dark 语法色；亮色代码色板整体加深到 ≥4.5:1；补 `--paragraph-spacing` 与 `--editor-h1..h6` 默认；新增 `--prose-body` / `--em-color` / `--marker-color` / `--table-head-fg` / `--inline-code-border` 并接入 Tailwind prose；`--on-accent` 成为按钮文字色；prose 圆角改走 `--radius-*`。
+- 15 个主题重写为「令牌为主 + 结构性装饰」：颜色全部收敛到散文/代码令牌，字面色从 415 降到 0（仅保留渐变/伪元素）；删除空规则、重复选择器、与全局等价声明与死 `max-width`；统一 `--radius-*`；按对比度自动校正 statusbar / sidebar / link / table-head / on-accent（保色相）。
+- 织锦（brocade）移出预设，改存 `scripts/theme-samples/`（不随包分发）；存档 v28 迁移回退默认主题；swatch 从 CSS 校正。
+- `check-themes.mjs` 新增 swatch 一致性、可访问性（含 13 个代码 token）、结构健康（空规则/重复选择器/字面色/字面量圆角）3 项；#7 不再强制 h4–h6 元素规则；`--toc-*` 列入明暗无关豁免。新增 `tests/themeTokens.test.ts`（62 项断言）在 `npm test` 阶段兜底。
+- 规范 `THEME-DESIGN-SPEC.md` / 官网主题规范页同步新令牌、新门禁与样本迁移。
+
+**验证**
+- `check-themes --strict`：0 失败 0 告警；`npm test` 786 项、`tsc --noEmit`、`npm run build` 通过。
+
+### 演示模式：多屏分屏演示（2026-11-29）
+
+**需求**
+- 有第二块屏幕时，希望幻灯片在另一块屏幕全屏播放，主窗口留在当前屏幕继续使用；启动演示时可以选择播放屏幕。
+
+**实现**
+- 新增 `lib/presentationScreen.ts`：屏幕信息转成稳定标识（左上角 + 分辨率），默认选「非当前窗口」那块屏；纯函数，便于单测。
+- 新增 `lib/presentationWindow.ts`：`availableMonitors()` / `currentMonitor()` 枚举屏幕；文档快照写入 `localStorage`（两窗口同源）后创建 `WebviewWindow`，按物理像素摆到目标屏并隐藏，等窗口内渲染完再自行 show + 全屏 —— 不做事件握手、不出白屏。
+- 新增 `components/PresentationWindow.tsx`：`main.tsx` 按窗口 label（`presentation`）只渲染幻灯片；预热核心渲染器与启动插件；翻页进度写回同一条记录，退出后主窗口仍能续播。
+- `Slideshow` 新增 `baseDir`（相对图片解析基准目录）与 `standalone`（窗口已全屏，不再自行 enterFullscreen）。
+- `App`：多屏时先弹「选择演示屏幕」（默认另一块屏；选当前屏则沿用应用内全屏）；已有演示窗口时只提示不抢焦点；续播确认框带上目标屏幕。
+- `capabilities/default.json` 增加 `presentation` 窗口与 `available-monitors / current-monitor / set-position / set-size / show / set-focus / create-webview-window` 等权限。
+- 16 种语言补 `slideshow.screen*` 文案；中文 README 与 15 份多语言 README、`help.md`（含包内副本）、官网帮助页同步多屏演示与进度续播说明。
+
+**验证**
+- 新增 `tests/presentationScreen.test.ts` 4 项；`npm test`、`tsc --noEmit`、`check:i18n --strict`、`vite build`、`check:docs` 通过。
+
+### 演示模式：退出 / 被打断后可从上次位置续播（2026-11-29）
+
+**需求**
+- 讲课中途退出演示（Esc、全屏被系统打断、切到别的应用后演示被关闭）后再次进入，只能从封面重讲；长文档根本找不到刚才讲到哪。
+
+**实现**
+- 新增 `lib/presentationProgress.ts`：按文档身份（远程路径 > 本地路径 > tab id）存一条进度（页码 + 已展开片段数 + 总页数 + 时间），坏数据 / 写入失败一律降级为「没有进度」；保存时顺手清掉 30 天前的旧记录。
+- `Slideshow` 在每次翻页、展开 / 回退片段后通过 `onProgress` 上报；新增 `initialFragment`，续播时在目标页首次挂载后恢复片段展开数。
+- `App` 的「演示」入口先读进度：有可续播内容时弹窗显示「上次停在第 X / Y 页」，提供「继续演示 / 从头开始」；选择从头会清掉记录。页数按**当前**文档夹取（文档改短了不会提示越界页码），停在第 1 页且没有展开片段时不打扰。
+- 16 种语言补 `slideshow.resumeTitle / resumeBody / resumeContinue / resumeRestart`。
+
+**验证**
+- 新增 `tests/presentationProgress.test.ts` 8 项（身份键、存取往返、坏数据、续播判定、越界夹取、过期清理）；`npm test` 720 项、`tsc --noEmit`、`check:i18n --strict`、`vite build` 通过。
+
+### 云端 tab：切过去时自动定位当前文档（2026-11-26）
+
+**需求**
+- 已打开的云端文档，从别处切回左侧「云端」tab 时，自动展开到文档所在目录并高亮文件名，便于在树里定位。
+
+**实现**
+- `remotePath.ts` 新增 `resolveRevealTarget(rootPath, filePath)`：文档在当前树根内 → `expand`（逐级展开祖先，保留工作区上下文）；不在 → `reroot`（把树根切到文档父目录，文件立即可见）。
+- `CloudBrowser` 新增 `revealPath`：等首次目录加载完成再定位一次；`expand` 复用 `revealDir` 懒加载祖先目录，`reroot` 在 path 副作用里补上高亮；定位后把高亮行 `scrollIntoView({ block: 'nearest' })`，深层目录也能直接看到。
+- 选中态统一存规范化路径（目录条目来自服务器 href，带结尾斜杠），行比较高亮同样归一，避免高亮对不上。
+- `Sidebar` 从 editorStore 取当前 tab 的 `remote.path` 传入；本地文档为 `null`，不触发定位。
+
+**验证**
+- 新增 1 项单测（树根内 / 树根下 / 树根外 / 前缀相似的边界）；`npm test` 712 项、`tsc --noEmit` 通过。
+
+### 左侧边栏：打开 / 切换文档后自动回到大纲（2026-11-26）
+
+**需求**
+- 新打开文档后，左侧边栏应默认切到「大纲」，而不是停在用户上次浏览的「文件 / 云端」。
+
+**实现**
+- `Sidebar.tsx` 订阅 `editorStore.activeTabId`：首次挂载不强制切换；之后只要非空且发生变化，就 `setActiveTab('outline')`。
+- 覆盖所有打开路径（文件树 / 最近文件 / 云端 / 新建 / 系统打开）以及切换标签页；保存、改内容不改 id，不会误触发。
+
+**验证**
+- `tsc --noEmit`、`npm test` 711 项通过；dev 客户端 HMR 生效。
+
+### 禅模式：AI 面板消隐时滚动条贴住窗口右缘（2026-11-26）
+
+**问题**
+- 进入禅模式前若 AI 助手面板是打开的，进入后面板被「消隐」但**布局宽度仍在**（禅模式不改变任何 width/height，正文列全程不动）。编辑器右缘停在面板左侧，自绘滚动条也跟着停在屏幕中间 —— 右侧留一条空白，细条不贴边。
+
+**实现**
+- `lib/zenMode.ts` 新增 `zenScrollbarRight(editorRight, viewportWidth, panelFolded)`：面板收起（视觉不可见）时右缘取窗口宽度；面板被边缘唤回（可见）时取编辑器右缘，避免压在面板自己的滚动区域上。
+- `ZenScrollIndicator` 新增 `stickRight`：细条的 `left` 与「指针贴近显形」的命中区都用这个右缘；开关切换时立即重排，不等 resize / 滚动。
+- `App.tsx` 传入 `zenMode && aiPanelOpen && zenAwake !== 'right'`；进出场动画期间仍由 `suppressed` 整体隐藏，不会看到跳位。
+
+**验证**
+- 新增 1 项单测（面板收起 / 唤回 / 未打开三种情形）；`npm test` 711 项、`tsc --noEmit` 通过。
+
+### 文档内 AI：快捷键改为 toggle，移除 Ctrl+Enter 选项（2026-11-26）
+
+**问题**
+- 双击 Ctrl 打开浮层后，只能用 Esc 或点关闭按钮退出；再按一次同一个快捷键没有反应 —— 处理函数是无条件 `openInlineAICreate`。
+- 设置里另有 Ctrl+Enter 选项，但 Ctrl+Enter 在各类 AI / 聊天应用里普遍是「发送」，拿它「打开」浮层违背惯性；改成 toggle 后更糟：浮层内按 Ctrl+Enter 会把「发送」变成「关闭」，打断正在生成的内容。
+
+**实现**
+- 快捷键改为 toggle：未开 → 打开；已开 → `closeInlineAI`（撤正文 diff、清浮层状态、焦点还给正文）。「焦点在正文」只约束打开；浮层是 portal 到 body 的，收起时允许焦点在正文或浮层内。Esc 行为不变。
+- 移除 Ctrl+Enter 选项：设置只剩「双击 Ctrl / 关闭」，`inlineAIShortcut` 类型收敛为 `'doubleCtrl' | 'off'`；浮层内 Ctrl+Enter 不再拦截，恢复输入框默认的「发送」。
+- 存档迁移（v27）：历史值 `ctrlEnter` → `doubleCtrl`（功能保留、不擅自关闭），`off` 保持不变；F1 速查面板显示同步。
+- 清理 16 个语言里的 `inlineAIShortcutCtrlEnter`；更新 `help.md`（进包副本同步）、官网帮助页、中文 README 与 15 份多语言 README。
+
+**验证**
+- `check:i18n --strict`、`tsc --noEmit`、`npm test` 710 项、`check:docs`、`check:docs-site` 通过。
+
+### 悬浮菜单：hover 图标变色慢半拍（2026-11-26）
+
+**问题**
+- 斜杠菜单：hover 时背景与边框很快变色，图标和文字要过一会儿才追上主题色。
+- 划词工具条（`createPortal` 挂到 `document.body`，不受 `.theme-transition` 影响）：文字看着正常，但 svg 图标明显比文字慢一拍。
+
+**原因**
+- 斜杠菜单：树在 `.app-container` 里，`.theme-transition *` 给所有后代加了 `color 0.3s` 过渡；菜单项按钮自己覆盖成 0.1s，但 `<svg>` / `<span>` / 内部的 `<path>` 没有声明，落到 0.3s，且颜色是继承来的 —— 继承值逐帧变化又触发各自的过渡，形成「背景先亮、图标文字追上来」。
+- 划词工具条：按钮声明了 `transition: background 0.12s, color 0.12s`。文字每帧用按钮插值中的颜色重绘；而 `<svg stroke="currentColor">` 的描边在 WebKitGTK（Tauri 在 Linux 的渲染内核）下不跟随父级插值中的颜色，要等过渡结束才落色 —— 所以「图标比文字慢一拍」。
+
+**修复**
+- 斜杠菜单：菜单项 `color` 不再参与过渡（只留背景 / 边框）；图标、标签、`svg *` 统一 `transition: none`，避免 `.theme-transition *` 的 0.3s 二次生效。
+- 划词工具条 / 格式条 / ⇄ 切换按钮：`transition` 去掉 `color`，只过渡背景；颜色一次到位，`currentColor` 描边随之立即重绘。
+
+**验证**
+- 纯 CSS 规则；`check:themes` / `check:docs` / `npm test` 通过，dev 客户端 HMR 生效。
+
+### 斜杠菜单：文字字号对齐划词工具条（2026-11-26）
+
+**问题**
+- 斜杠菜单的菜单项文字是 0.8125rem（13px），比划词工具条按钮的 0.75rem（12px）大一号，两处浮层并排时比例不一致。
+
+**实现**
+- `globals.css`：`.slash-menu-grid-label` 与无匹配提示 `.slash-menu-empty` 的字号统一到 0.75rem。
+- 图标：试过 13px（与划词工具条一致，偏小）和 18px（原尺寸，偏大），最终取 16px；`SlashMenu.tsx` 里以 `ICON_SIZE` 常量集中控制，便于再调。
+
+**验证**
+- `tsc --noEmit` 通过；纯样式 / 尺寸调整，不影响菜单落位与键盘交互；`npm test` 710 项通过。
+
+### 斜杠菜单：靠近窗口边缘时不再被裁（2026-11-26）
+
+**问题**
+- 在靠近屏幕下方的位置输入 `/`（或按 Ins）唤出斜杠菜单时，面板严格跟随光标向下展开，超出窗口底部的部分被裁掉，需要滚动或先挪动光标才能看到全部菜单项。
+- 贴着窗口右侧唤出时同样会被横向裁掉（面板固定 320px 宽）。
+
+**实现**
+- 新增 `lib/slashMenuPosition.ts`：
+  - 垂直 `placeSlashMenu`：按「光标行上沿 / 下沿 + 面板高度 + 定位父元素在视口中的位置 + 视口高度」决定落位。向下放得下就向下；否则翻到光标上方（面板底边贴着光标行上沿，留 4px 间隙）。上下都放不下（窗口很矮）时选空间更大的一侧，并把面板夹回视口（安全边距 8px），顶部不会被裁；面板自身的 `max-height: 420px` 滚动兜底。
+  - 水平 `placeSlashMenuLeft`：默认左边缘对齐光标；右侧会超出视口时整体左移，让右边缘停在安全边距内；面板比视口还宽时贴住左边距。
+- `cm-slash-menu.ts` 的坐标补上 `top`（原来只有 `left` / `bottom`），斜杠输入、Ins 快捷键、菜单追踪三处统一上报。
+- `SlashMenu.tsx` 用 `useLayoutEffect` 在绘制前测量并落位，避免先闪一帧再跳到正确位置；过滤结果变化导致尺寸变化时由 `ResizeObserver` 重算，窗口 resize 也会重算。
+
+**验证**
+- 新增 `tests/slashMenuPosition.test.ts` 11 项：中部向下、底部翻上、刚好放得下不翻、父元素偏移、上下都不够时的夹取、面板高于视口、未测量默认向下；水平左对齐、右边缘夹取、父元素右移、面板宽于视口；`npm test` 710 项通过，`tsc --noEmit` 通过。
+
+### 空行上点块级格式不生效（2026-11-26）
+
+**问题**
+- 源码 / 实时两种模式下，光标停在新建的空行上，点顶部格式栏的标题（H1–H3）、无序 / 有序 / 任务列表、引用都没有反应；只有行内有文字或选中文本时才生效。
+
+**原因**
+- v0.4.5 把工具栏的块级格式交给 `lib/blockFormat.ts` 的 toggle 后，`planBlockToggle` 无条件跳过空行（为了多行选区不把段落间空行变成列表项）。光标停在空行时选区只覆盖这一行，目标行为空 ⇒ 规划结果与原文相同，又被 `Editor.tsx` 的「无变化不提交事务」短路掉。
+- 升级前的旧实现由 `mode === 'prefix'` 兜底直接在光标处插入前缀，所以没有暴露；这次是 toggle 统一入口后的回归。
+
+**修复**
+- 整个范围都是空行时不再跳过，空行就是唯一目标行，照常写入标记（标题 `# ` / `- ` / `1. ` / `- [ ] ` / `> `），光标落在标记之后。多行选区里夹着的空行仍跳过，段落混排行为不变。
+- 空行上再点一次同一格式可以取消，与有文字时的 toggle 语义一致。
+
+**验证**
+- 新增 3 项单测：空行写标记（5 种格式）、空行 toggle 往返、全空选区逐行编号；`npm test` 699 项通过，`tsc --noEmit` 通过。
+
+## v0.4.5
+
+> **已发布**（2026-11-21）：发布 tag `v0.4.5`，累积自 2026-11-15 的 Linux 文件关联修复。用户向说明见 `docs/changelog/CHANGELOG-V0.4.5.md`。
+
+### PPTX 导出：代码预折行回流与分栏外部间距（2026-11-20）
+
+**问题（issue #19，按用户附带的复现 PPTX 解包实测）**
+- 分栏里的长代码：浏览器里 `pre` 是横向滚动、只占一行，PowerPoint 没有元素内滚动条 ⇒ 导出时按字符预折行。多出来的行**只加高了代码底色与代码文本框**，卡片和后续节点仍用浏览器坐标：
+  - 复现第 1 页：左卡 bottom 5.366in，代码底色 bottom 5.866in —— 溢出卡片 0.5in（观感是底部留白被吃光）；
+  - 复现第 3 页：代码块 2.682→6.953in，「第二项」top 5.279in —— 被压住 1.67in。
+- 栏区与落款之间没有间距：卡片 bottom 3.891in 与落款 top 3.891in 完全相等，而同页上方有 0.147in。
+- 顺带确认：导出形状是 `<a:bodyPr wrap="none">`，**PowerPoint 并没有按自己的字体度量再折行**；多出来的行是导出器自己切的，所以修复点在布局回流，不在字体。
+
+**实现**
+- 新增 `lib/pptxFlow.ts`（零依赖、可单测）：`accumulateShifts`（顺序流位移）、`columnRowGrowth`（栏区增量：卡片模式取最大栏增长、非卡片模式取内容底部实际增量）、`shiftFlowNodes`（支持区间，装饰回填用）、`growFlowNodes`、`flowBottom`。
+- `pptxScene.ts`：`emitCode` 返回「预折行额外高度」；`emitBlock` / `emitList` / 容器块统一返回增长量；每个容器改成顺序流 `emitFlow` —— 子块发射后按累计位移下移，增长量传给下一个兄弟。`.ys-cols` 每栏独立回流：卡片按最大增量**等高增高**（用「差多少补多少」会把底部留白压成 0），分隔线按本栏增量加长，栏区增量返回页面流，落款与后续正文一起下移。
+- 引用块左边框、带底色容器同步加长；标题下划线 / 金句引号用 `hostShift` + 区间位移回填，避免「代码块后面接引用 / 标题」时装饰错位。
+- grid 版式（figure 的 45/55 栅格）**不做回流**：兄弟块是区域定位而不是同一条流，下移反而错位；这些页面仍由包围盒超页检测兜底。
+- `slideshow.css`：新增 `.ys-slide.ys-has-cols > .ys-cols + .ys-col-aside { margin-top: var(--ys-gap-md) }`。根因是 `.ys-slide p` 只有下边距、`.ys-has-cols` 又把 flex gap 归零，栏区上方的引言靠自身下边距拿到间距，下方落款就贴边了 —— 预览与导出同时修好。
+- 代码折行加 `CODE_WRAP_SAFETY = 0.96` 安全余量：PowerPoint 打开时若替换了字体（Windows 上通常没有 JetBrains Mono），原折行宽度只剩 4% 余量，容易横向出血；多折的行由回流消化。
+
+**验证**
+- 新增 `tests/pptxFlow.test.ts`（12 条：位移累加 / 卡片最大增量 / 非卡片实际增量 / 区间位移 / 增高 / 底边跳过装饰 / 复现几何）与 `tests/slideColumnSpacing.test.ts`（3 条 CSS 闸门：间距规则、token 同源、gap:0 前提）。
+- `npx tsc --noEmit`、`npm test`（696 全过）、`npm run build` 全部门禁通过。
+- 按复现文件在本机导出实测（解包场景形状，单位 inch）：
+  - 第 1 页：两张卡片同为 `y=2.545 / h=4.031 / bottom=6.576`（修复前 h=2.816 且代码底色 bottom 超出卡片 0.5）；代码底色 bottom=5.840 ⇒ 底部留白 **0.736**，与浏览器里的 0.73 一致。
+  - 第 2 页：卡片 bottom=3.884，落款 top=4.052 ⇒ 间距 **0.168**（修复前为 0；页面上方对照 0.148）。
+  - 第 3 页：代码块 bottom=6.833，"第二项" top=7.001 ⇒ 间距 0.168（修复前重叠 1.67）；"第三项" bottom=7.966 超出 7.5in 页底 —— 浏览器原本靠代码块内部滚动藏住了这段，直接导出按设计报超页；**自动压缩版**把本页字号降到 88%（代码 13.82→12.17pt），"第三项" bottom=5.434，全部装回页内。
+  - 两个版本的第 1、2 页完全一致 ⇒ 压缩只作用于需要的那一页。
+
+### 设置页下拉菜单改为主题化自绘（2026-11-20）
+
+**问题**
+- 设置里的 10 个下拉都是原生 `<select>`：`.settings-select` 只负责关着的那个框（背景 / 边框 / 文字色），**展开的列表和箭头字形仍由 WebView 自己画**。WebKitGTK / WKWebView 上列表跟系统主题走，深色主题里会突然弹出一块浅色列表；箭头颜色也不跟主题，`color-scheme` 只能救部分平台。
+- 插件导出弹窗的字段选择沿用同一套 `.settings-select`，问题相同。
+
+**实现**
+- 新增 `components/SettingsSelect.tsx`：触发按钮沿用 `.settings-select`（补 `font-family: var(--font-ui)`、`appearance: none`、`:focus-visible` 焦点环、`:disabled` 半透明），右侧自绘 `ChevronDown`，展开时旋转 180°；列表 **portal 到 body**（设置内容区是滚动容器，就地渲染会被裁切），背景 / 边框 / 文字 / 悬停 / 阴影全部走 `--menu-*` 令牌，选中项用强调色 + 对勾。
+- 定位抽成纯函数 `lib/selectPosition.ts`：左右夹到视口内、下方放不下且上方更宽时向上翻、列表最大高 280px / 最小宽 160px、视口极矮时保底 80px；配 7 条单测（下方展开、向上翻、右侧越界、窄按钮、超窄视口、内容超高、矮视口）。
+- 键盘与语义：↑↓ / Home / End 移动高亮并自动滚入可视区、Enter 选中、Esc 关闭并回到按钮、Tab 关闭；`aria-haspopup="listbox"` + `aria-expanded` + `aria-activedescendant`，列表 `role="listbox"`、选项 `role="option"` + `aria-selected`；每个触发按钮都带 `aria-label`（`Row` 里没有 `<label>`，标签只是 `<span>`）。
+- 关闭策略与右键菜单一致：点击外部（capture）、页面滚动（列表自身滚动除外）、窗口缩放即关。
+- 替换范围：设置页 10 处（语言、默认模板、光标样式、文档内 AI 快捷键、插件配置、AI 服务商 / 协议 / 模型 / 引用上限 / 上下文轮数）+ 插件导出弹窗 1 处。全仓原生 `<select>` 只剩演示界面的 `.ys-hud-select`（播放态 HUD 自成一套皮肤，误改会破坏投屏观感，本轮不动）。
+
+**验证**
+- `npx tsc --noEmit` 通过；`npm test` 681 全过（含新增 7 条定位单测）；`npm run build` 全部门禁通过。
+- dev 客户端已热更新，待窗口内过一遍：浅色 / 深色主题下列表底色与边框、选中对勾、面板底部附近向上展开、16 项语言列表内部滚动、键盘开合与选中、插件导出弹窗字段下拉。
+
+### 技能默认去向：润色 / 格式化直通正文（2026-11-20）
+
+**问题**
+- `delivery` 字段已经在 v0.4.5 支持，但内置技能全是默认的 `chat`：划词点「改写」还要先把右侧对话面板打开、生成完再自己复制粘贴回正文，多绕两步。
+- 内置技能里本来就有「适合直接改文档」的一类（润色改写、Markdown 格式化），却和「产出新内容」的一类（演示稿提炼、文档摘要、全文翻译）用同一个默认值，开箱体验不一致。
+
+**实现**
+- `skills/skills.json` 给 `polish-writing`、`markdown-format` 补 `delivery: "inline"`；`slides-outline`、`doc-summary`、`translate-fulltext` 保持 `chat` —— 判断口径是「产出要不要覆盖原文」：润色 / 格式化是原文的改法，摘要是原文之外的新内容、翻译通常要保留原文对照。
+- `skills.json` 的 `version` 7 → 8：内置清单只在版本号变化时同步，不提版本号的话老用户不会拿到新默认值。
+- 同步范围按现有策略：未被用户改过（`customized`）的内置条目在升级时用新版覆盖，改过 / 删除过的仍保留用户版本；升级后想改回去，在「设置 → Skill 管理 → 结果去向」里切即可。
+- 文档：`skill-guide.md` 补内置技能的默认去向说明（该文件会生成官网「技能规范」页），README 技能段说明「润色改写 / Markdown 格式化」默认直通正文。
+- 设置页「结果去向」从下拉菜单改为分段控件（segmented control）：一个圆角边框容器内左右两等分，每段是「图标 + 去向名称 + 一行说明」，选中段填主题色、文字用 `--on-accent`，未选中段为灰字、hover 有底衬；两个选项常驻可见，单击即切换，键盘 Tab / Enter 可达，容器带 `role="radiogroup"`、两段带 `aria-checked`。说明行新增 `skillDeliveryChatHint` / `skillDeliveryInlineHint` 两个键，16 种语言同步补齐。
+- 新增单测读取仓库里的 `skills/skills.json`，锁住这两个默认值与版本号非零，避免以后改回 `chat` 悄悄回退。
+
+**验证**
+- `npx tsc --noEmit`、`npm test`（含新增的内置清单断言）通过；
+- `npm run build`（含 i18n / 主题 / 文档 / 官网文档哈希校验）通过。
+- 未改动默认划词按钮（仍是旧的 6 个）：`markdown-format` 需要先在「设置 → 划词助手」里加进浮栏才会出现，`polish-writing` 对应的默认「改写」按钮升级后直接走正文改写。
+
+### 行号样式与当前行高亮（2026-11-20）
+
+**问题（用户实测反馈）**
+- 行号字号过大（20px，随编辑器正文字号），与侧栏大纲（`text-sm`）不协调，且是等宽字体；
+- 当前行看不出任何提示，行号列尤其无感。
+
+**根因**
+- 行号继承编辑器根字号 20px + CodeMirror 默认 `monospace`；
+- 正文行高亮其实一直开着（`highlightActiveLine` + `--code-active-line`），但浅色只有 3% 黑 / 暗色 5% 白，肉眼几乎不可见；
+- **行号列高亮的扩展从未启用**：只挂了 `highlightActiveLine()`，没有 `highlightActiveLineGutter()` —— `.cm-activeLineGutter` 规则永远命中不到；
+- 去掉自家背景后 CodeMirror **baseTheme 的默认背景**（light `#e2f2ff` / dark `#222227`）又会露出来，必须显式覆盖。
+
+**实现**
+- 行号 `font-size: 0.875rem`（与大纲同为 `text-sm`，界面缩放两者始终同步，实测同为 15.4px）；`font-family: var(--font-ui)`（system-ui 系非衬线，与大纲 / 界面同栈）；
+- **行高对齐保护**：gutter 行高改为按正文字号算 `calc(var(--font-size-base) * var(--line-height))` —— 行高若跟着行号字号缩小，每行差几像素会随滚动累积错位；实测逐行 drift 恒定 2px（字形度量差）不累积；
+- 当前行：启用 `highlightActiveLineGutter()`；`.cm-activeLineGutter` **只用主题色**（`var(--editor-accent)`，不加粗、背景显式 `transparent`）——按用户最终确认的形态；
+- 正文当前行底衬 `--code-active-line` 加深到 6% 黑 / 8% 白（16 个主题均未覆盖该变量，改基线即全局生效）。
+
+**验证**
+- 浏览器实测：行号 15.4px + system-ui；当前行行号 `rgb(0,102,204)` / 400 / 透明底，非当前行淡灰；gutter 宽度稳定不抖。
+- `npx tsc --noEmit`、`check-themes`、`npm test` 673 全过。
+
+### F1 快捷键速查：补文档内 AI 快捷键并修过滤（2026-11-20）
+
+**问题**
+- 「文档内 AI 创作」的快捷键（双击 Ctrl / Ctrl+Enter，设置里可换）走的是 `inlineAIShortcut` 特殊手势，不在 `keybindings` 体系内，F1 速查面板一直没有它；
+- 顺带审计发现过滤缺陷：无默认键但用户在设置里绑过的条目（导出 TXT、图片）即使绑了也永远不显示。
+
+**实现**
+- 确认默认值本就是 `doubleCtrl`（`settingsStore.ts`），无需改；已改过设置的用户保留其选择；
+- `ShortcutsPanel`（App.tsx）在「视图」分类动态加一行：显示当前设置值（`双击 Ctrl` / `Ctrl + Enter`），设为「关闭」时不显示；复用现有 `settings.inlineAIShortcut*` 键，**零新增翻译**；
+- 过滤条件 `a.defaultKey` → `map[a.id] || a.defaultKey`：用户绑过就显示；
+- 审计结论：全局快捷键都从 `SHORTCUT_ACTIONS` 自动生成（35 条全在）；唯一游离的全局键就是文档内 AI；演示 / 阅读 / 斜杠菜单 `/` / Esc 等场景键与原生键**有意不收**（收进速查反而误导）。
+
+**验证**
+- 浏览器三态实测：默认 `双击 Ctrl — 文档内 AI 快捷键`；改 `Ctrl + Enter` 同步变化；关闭后该行消失。
+- i18n 本轮同步检查：`check-i18n --strict` 全过（16 语言 1005 键一致、占位符一致、用到的键全定义、无硬编码中文）。
+
+### 文档内 AI：会话历史（2026-11-20）
+
+**问题**
+- 划词改写 / 光标创作的产出一关浮层就丢：多轮「补充需求」的上下文（`historyRef`）是纯内存的，切 tab、关浮层即清空，想回看或复用上次结果只能重新生成。
+- 这一项原本列在版本日志的「后续可选计划」里，本轮提前实现。
+
+**设计决策（与用户确认）**
+- 入口：只放在 InlineAIPanel 内（compose 态 footer 历史图标），不加划词浮栏 / 侧栏负担；
+- 粒度：完整任务记录（指令 + 选区原文 + 结果 + 时间 + 模式），支持回看 / 重新插入；本轮不存 messages、不支持继续追问；
+- 未命名文档也要记，按 tab id 存，保存后迁移到路径键；
+- 文档在别处被改过：历史**永不因内容变化删除**，重新应用时按内容搜索校验锚点。
+
+**实现**
+- 新增 `lib/inlineAIHistory.ts`（纯逻辑 + localStorage 封装，`Storage` 可注入便于单测）：
+  - 存储键 `yizimarkdown-inline-ai-history`，与 `yizimarkdown-editor*` 隔离 —— 编辑器存储的配额降级不会波及历史；
+  - 结构 `{ v: 1, docs: Record<docKey, InlineAIHistoryRecord[]> }`，新在前；单条记录含 `id/ts/mode/skillName/ctx/instruction(≤2000)/originalSelection(≤8000)/result(≤8000)/from/to/status`；
+  - **docKey** 与编辑器去重同一套约定：`remote:` + canonicalRemotePath > `path:` + filePath > `tab:` + tabId（未命名兜底）—— 同一文件打开两次天然命中同一列表；
+  - **写入时机**：进入 review 拿到非空结果时写一条，补充需求每次完成再写一条（`status: partial` 记流式取消的半截结果）；错误 / 空结果不写，写入失败静默吞掉；
+  - **裁剪**：单文档 50 条、全局 500 条、TTL 90 天、孤儿 `tab:` 键（不在打开列表且超 30 天）淘汰；配额满砍最旧 25% 重试一次再失败放弃。启动时 Editor 里裁剪一次；
+  - **迁移**：`editorStore.updateTabFilePath` / `setTabRemote` 是仅有的两个身份变更咽喉点，在其中按 before/after 算 `resolveDocKey` 后调 `migrateTabHistory`（合并、按 ts 降序、按 id 去重、截 50、删源键），覆盖未命名保存、另存为换路径、绑定 / 解绑云端；关 tab 不删历史；
+  - **重新应用** `applyInlineAIHistory`（Editor）：不信任存储的 from/to，按 `findUniqueRange(doc, originalSelection)` 内容搜索 —— 唯一命中替换该处；多处 / 未命中 / 创作记录插到光标所在行下一段并 toast 降级提示。
+- UI：compose footer 历史按钮 → 浮层**内部向下展开**「历史记录」区段（不是叠加弹窗）：头部标题 + 关闭、左列表（自动选中第一条）右详情（时间 / 徽标 / 指令 / 结果 / 插入 · 复制 · 删除）；生成开始自动收起。
+- i18n：`aiInline.history*` 11 键 × 16 语言。
+
+**验证**
+- 新增 `tests/inlineAIHistory.test.ts` 15 项（键优先级 / 截断 / 迁移 / 四种裁剪 / 锚点搜索 / 配额降级 / 存取往返）；`npm test` 673 全过。
+- `npx tsc --noEmit`、`check-i18n --strict`、`npm run build` 全过。
+- 浏览器实测：生成 → 关浮层 → 重开见记录；种入记录后左列表右详情、插入 / 复制 / 删除、关闭收折正常。
+
+### 文档内 AI 浮层：单行布局、自动聚焦与输入区调高（2026-11-20）
+
+**问题（用户实测反馈）**
+- 顶部星芒 / 快捷键打开 AI 写作，输入框不自动聚焦，得再点一下；
+- 底部分两排：meta 行（上下文 + 字数 + 发送）+ 意图 chips 第二行，窗口不大却被吃掉两行高度；
+- 历史浮在弹窗上叠弹窗，层级堆叠体验差；展开高度偏矮；
+- 输入长指令时两行的文本框不够看；思考过程默认收折、看不到进展。
+
+**实现**
+- **自动聚焦**：首帧面板是 `visibility:hidden`，此时 `focus()` 被浏览器忽略 —— 改为拿到坐标变可见后再聚焦一次（技能直通无输入框时跳过）。
+- **单行布局**：底部合并为一行 —— 左侧 `+附加上下文 | 润色 | 扩写 | 缩写 | 纠错`，右侧 `历史 | 字数 | 发送`。意图 chips 收进 `.inline-ai-chips` 独立滚动组；**教训**：给整行加 `overflow-x: auto` 会按规范把 `overflow-y` 也升成 auto，向上弹的上下文菜单被滚动容器整个裁掉 —— 滚动只能给不含弹层的那一半。
+- **历史下展**：从 popover 改为浮层本体向下延伸的区段（关闭即收折，带向上收起动画），后续按反馈加高到 `min(360px, 46vh)`。
+- **调高手柄**：面板底缘通栏 `ns-resize` 手柄，拖动改变输入区高度（80–480px），新增 `aiInline.resize` × 16 语言。
+- **思考过程**：流式期间默认展开，正文**第一个 chunk 到达才收折**（仍可点开）；每轮生成重置为展开；内容增长贴底滚动（距底 48px 内才跟随，用户上翻阅读不打扰）。
+
+**验证**
+- 浏览器实测：打开即 `activeElement = textarea`；`metaCount = 1`、无第二行、左右元素顺序符合约定；拖手柄输入区 50→170px 精确跟随；上下文菜单两项正常弹出。
+- `npm test` 673 全过、`check-i18n --strict` 过（1005 键 ×16 一致）。
+
+### 文档内 AI 浮层：位置稳定与历史详情可读性（2026-11-20）
+
+**问题（用户实测反馈）**
+- 历史展开后切换不同记录，面板整体随内容高度频繁位移；
+- 超长指令（完整 skill prompt）把回复压到底部：详情栏一个滚动条、回复自己还有一个内部滚动条，双滚动把结果困在夹缝里看不见。
+
+**根因**
+- `place()` 每次都按「选区锚点 + 当前高度」重算：内容一变，「放得下 / 放不下」在两种布局间翻转，顶边跟着跳；
+- 详情区把指令、结果纵向堆在同一个滚动容器里，长指令占满视口后结果只能在底部露出一条，再叠一层结果内部滚动就彻底看不见。
+
+**实现**
+- **顶边粘滞**：面板放置过一次后顶边固定，只有底边真出屏才上收，绝不回跳；
+- **历史区限高**：`place()` 按「顶边 + 面板高度 ≤ 视口 - margin」倒推写入 `--hist-cap`（CSS `max-height: min(360px, 46vh, var(--hist-cap))`），装不下在历史区自己的滚动条里消化，高度变化不再传导到面板位置；
+- **指令收折**：详情区指令默认 4 行省略（`-webkit-line-clamp`），点击展开全文 / 再点收起，切换记录自动复位；
+- **单滚动层**：结果区去掉 `max-height/overflow`，详情栏是唯一滚动层；操作按钮 `position: sticky` 吸底，滚到哪都在。
+
+**验证**
+- 切换短 / 长记录三次，面板顶边 `[171, 171, 171]` 不动；
+- 30 段规则的 skill prompt 压到 4 行（72px），回复完整露出、`overflowY: visible`、详情栏无溢出；
+- `npx tsc --noEmit` 过、`npm test` 673 全过。
+
+### 划词浮栏定位：落定后居中 + 自动收起（2026-11-20）
+
+**现象**
+- Linux 下划词后浮栏偶发停在上一段的位置；先划第一段、再划更靠下的第二段时完全不跟随。
+- 反向拖选（从下往上）时浮栏按行跳动、一顿一顿；顺向拖选偶发抖动。
+
+**根因**
+- `cm-selection-toolbar` 只在 anchor 变化的那一帧上报真实坐标，拖拽中的后续更新上报 `x/y = -1` 表示「不重定位」，而前端遇到负坐标直接跳过重算。真实坐标那次 `setState` 若与紧随其后的拖拽更新合并进同一次渲染，坐标就被 `-1` 覆盖且再没有机会补算 ⇒ 浮栏永久停在旧位置。WebKitGTK 的事件/渲染时序更容易踩中；WebView2 只是竞争赢了，同一份代码在 Windows 上同样是潜伏 bug。
+- 位置原本按「选区起点左对齐 + 每次更新重算」计算，反向拖选时起点每跨一行就跳一次，所以「不丝滑」是设计问题，不是参数问题。
+
+**实现**
+- 去掉哨兵值：选区更新合并为每帧一次，始终上报真实坐标。
+- 时机改为「选区落定」：pointerdown / 选区变化先收起，pointerup 后取一次坐标；键盘 Shift+方向键 / Ctrl+A 用 150ms 静默防抖；窗口外松手用「pointermove 时按键已松开」兜底。
+- 定位改为选区包围盒的「水平中心 + 顶边」，浮栏居中并夹在视口内；同一视觉行取首尾字符真实边缘，跨行取正文列宽。软换行必须按视觉行判断 —— `doc.lineAt` 会把一个软换行段落当成单行，包围盒只剩首行起点到末行终点，浮栏明显偏左。
+- 自动收起：滚动（松手 150ms 内的收尾滚动除外）、窗口 resize、浮栏外 `pointerdown` / `focusin`、App 级浮层打开（复用禅模式 Esc 的 `overlayOpen`，补上冲突 / 版本 / 云端保存 / 存储清理弹窗）、搜索面板与斜杠菜单。
+- 修掉一处隐性死循环：`SelectionToolbar` 的定位 effect 依赖 `items`，而 `items` 依赖每次渲染都新建的 `t`，于是每帧无限 `setState`。换成 `useLayoutEffect` 后暴露成 React 嵌套更新上限（整页白屏）；现改为 `ResizeObserver` 驱动尺寸变化，`setPosStyle` 值不变时复用旧对象。
+- 预览面板同步改成「停手 150ms 后按包围盒中心出现」。
+
+**验证**
+- 手动：正向 / 反向拖选都不再跟随抖动，松手后居中出现在选区上方；滚轮、F1 快捷键面板、设置弹窗、点侧栏都会收起；预览模式短标题居中误差约 2px。
+- `npm test` 646 通过；`npm run build` 通过。
+
+### 划词格式条：按选区内容显示已应用状态（2026-11-20）
+
+**问题**
+- 格式条只能「点」不能「看」：选中已加粗的文字、列表行、标题行时按钮没有任何状态，用户不知道再点一次是取消还是叠加。
+
+**实现**
+- 新增 `lib/selectionFormatState.ts`：从 `(doc, from, to)` 推导选区当前格式，规则与 toggle 判定同源（`inlineWrap` / `blockFormat`）。行内支持三种形态：选区自带标记、标记紧贴外侧、选区落在成对标记内部；块级要求选中行全部满足。
+- 三个易误判点：软换行按视觉行判断（跨行不点亮行内格式）；`**a**` 不误亮斜体（单字符标记要排除外侧还有同字符）；`~~a~~` 不误亮下标。
+- 状态完全来自文档：点浮栏、`Ctrl+B` 等快捷键、撤销、手改标记都会即时反映；浮栏可见时由 CodeMirror `updateListener` 重算。
+- 浮栏自己的格式动作不收起浮栏（`isToolbarAction` 500ms 窗口）：`applyMarkdown` / `applyCodeBlock` / `applyInlineLink` 都会打时间戳，避免闪一下再弹回来。
+- 视觉：淡强调色托底（10%）+ 强调色图标 + `strokeWidth 2.6`，与浮层内其它 `is-active`（`.inline-ai-ctx-btn`）同一套语言；初版用实底强调色 + 白图标，观感过重，已按反馈调淡。
+- 新增 `tests/selectionFormatState.test.ts`（12 项）并接入 `npm test`。
+
+**验证**
+- `npm test` 658 通过；`npm run build` 通过。
+- 手动：选普通文字点 B → B 点亮，再点取消并复原；`Ctrl+B` 同样即时亮/灭且浮栏不闪；选中 `###` 标题时 H 点亮；把段落转成 `- ` 后无序列表图标点亮。
+
+
+### 文档内 AI：划词改写 P1（2026-11-19）
+
+**问题**
+- 划词浮栏里的技能是「把选区 + 技能提示词送进右侧对话」，产出停在聊天里；用户真正想在正文里改一段文字时没有入口。
+- 星芒此前只切换工具条 / 格式条，语义也和「AI」无关。
+
+**实现**
+- 星芒改为**文档内 AI** 入口（不再切模式）；「工具条 ↔ 格式条」挪到浮栏最右端的 `⇄` 按钮。
+- 新增 `components/InlineAIPanel.tsx`：选区旁的改写浮层，状态机 `compose → streaming → review → error`。
+  - 输入指令或点快捷意图（润色 / 扩写 / 缩写 / 翻译 / 纠错 / 转列表 / 解释代码 / 整理表格，按选区内容自动挑选）；
+  - 流式输出，可随时停止；
+  - 结果支持「替换选区 / 插入到下方 / 复制 / 对比原文 / 放弃 / 重试」；写入成功后浮层立即关闭并提示「已写入正文 · 可 Ctrl+Z 撤销」，避免浮层挡住结果、让人误以为撤销无效。
+- 浮层定位改为从 CodeMirror 的 `coordsAtPos` 直接取坐标（拖拽结束时工具栏坐标可能是 -1，会把浮层夹到左边栏），并限制在正文列左右边界内；视口高度不足时翻到上方，仍放不下则硬夹回视口。
+- 「插入到下方」落到**选区末尾所在行的下一段**，不会从句子中间劈开原文。
+- 新增 `lib/inlineAI.ts`（纯逻辑）：提示词约束（只输出正文、不用围栏包裹整段、保留结构与行内代码）、超长选区截断、应用前范围校验、行级 LCS diff。
+- 新增 `lib/aiStream.ts`：把 `ai_chat` 的事件监听 / requestId 过滤 / 结束清理封装起来，供浮层复用。
+- `cm-selection-toolbar` 增加 `from` / `to`，Editor 增加写回能力：替换前校验选区未被改动，改动过则降级为插入；替换是单个 transaction，Ctrl+Z 可整体回退。
+- 切换标签页 / 视图模式时关闭浮层并取消请求；`prefers-reduced-motion` 下不做入场动画。
+- 16 种语言补充 `selection.askAI` 与 `aiInline.*`（26 个键），并更新首次划词提示文案。
+
+**验证**
+- `npx tsc --noEmit` 通过
+- `tests/inlineAI.test.ts` 10 通过；`npm test` 636 全部通过
+- `npm run build` 通过
+- Chrome 实测：划词 → 星芒 → 浮层定位不发散（不在左边栏上），代码选区自动给出「解释 / 纠错 / 缩写 / 翻译」；用模拟流式事件验证了「生成 → 对比原文 → 替换 / 插入 → 浮层自动关闭 + 提示 → 顶部工具栏撤销」全链路，窄窗口下浮层自动夹回视口
+
+### 文档内 AI：补充需求多轮（2026-11-19）
+
+**问题**
+- P1 只能一次生成；用户想「再简洁一点 / 换个说法」时只能关掉重来，前面的结果白丢。
+
+**实现**
+- 浮层内部维护一份改写上下文：system + 首轮指令（含选区原文）+ 历次「补充需求」与结果，最多保留 9 条，避免多轮后无限增长。
+- review 态新增补充需求输入框（Enter 发送）：在已有结果上追加一条 user 消息并流式重新生成，结果、对比原文、复制 / 替换 / 插入都作用于最新一版。
+- 失败重试沿用同一份上下文（末尾就是失败的那条指令），不会重复追加。
+- 生成中被取消时：已有半截内容则保留为结果并计入上下文，否则丢弃这条未完成的指令回到输入态。
+
+**验证**
+- Chrome 模拟流式实测：第一版结果 → 输入「再简洁一点」→ 回车 → 结果替换为第二版，输入框清空
+- `npx tsc --noEmit`、`npm test`、`npm run build` 通过
+
+### 文档内 AI：光标处创作与独立入口（2026-11-19）
+
+**问题**
+- 文档内 AI 之前只能从划词进入；用户想在光标处直接写一段、补一段时没有入口。
+- 用户预期的独立入口是「工具栏 icon + 快捷键」。
+
+**实现**
+- 同一个 `InlineAIPanel` 增加 `mode: 'rewrite' | 'create'`：创作模式没有选区，结果只提供「复制 / 插入到光标处 / 放弃」，不显示对比原文与替换。
+- 提示词分流：改写走片段约束（保留结构 / 行内代码），创作走写作约束（只输出正文、需要时用 Markdown）。
+- 入口一：顶部工具栏新增星芒按钮（AI 助手左侧），点击在光标处打开创作浮层；
+- 入口二：编辑器内**双击 Ctrl**（间隔 ≤420ms）。只认单独的 Ctrl 连按，任何其他按键都会打断，避免和 Ctrl+C 等组合冲突。
+- `Insert` 键已被斜杠菜单占用（快捷键里是 `ins`），所以默认改用双击 Ctrl，避免抢占既有功能。
+
+**验证**
+- Chrome 实测：双击 Ctrl 打开（占位文案「描述你想写的内容…」、无快捷意图）→ 输入指令 → 结果「复制 / 插入到光标处」→ 插入后浮层关闭 + 提示；工具栏星芒按钮同样能打开
+- `npx tsc --noEmit`、`npm test`、`npm run build` 通过
+
+### 文档内 AI：正文内 diff 预览（2026-11-19）
+
+**问题**
+- 「对比原文」原先只在浮层里放两栏文本，看不出改动落在正文的哪个位置；浮层本身还会盖住结果。
+
+**实现**
+- 新增 `lib/cm-inline-diff.ts`：CodeMirror `StateField` + 块级 replace widget，把选区临时渲染成一张只读 diff 卡（`−` 红底删除线 / `+` 绿底新增 / 其余灰显）。
+- 面板的「对比原文」改为切换正文内 diff，按钮在开启时变为「关闭对比」并高亮，不再在卡片里放两栏。
+- diff 打开时浮层自动下移到 diff 卡下方；关闭对比、发起新一轮生成、应用结果、关闭浮层、切标签或切视图都会清掉装饰并还原。
+- diff 是纯装饰，文档内容不动；应用结果后依然走单次 transaction，可 Ctrl+Z 回退。
+
+**验证**
+- Chrome 实测：选中两行 → 生成 → 对比原文：正文里出现 `− 旧的写法 / − 旧的说明 / + 新的写法`，关闭后装饰消失、正文原样
+- `npx tsc --noEmit`、`npm test`、`npm run build` 通过
+
+### 文档内 AI：附加上下文（2026-11-19）
+
+**问题**
+- 改写只看得到选中的那一段，遇到缩写、术语、语气延续时缺少语境，AI 容易写偏。
+
+**实现**
+- 输入卡左下角新增「＋ 附加上下文」：可选「当前小节 / 整篇文档 / 不附加」，选中有强调色。
+- 当前小节由 `extractSection(text, offset)` 计算：上一个标题（含）到下一个标题（不含），并跳过代码围栏里的 `#`。
+- 上下文作为一条独立 system 消息注入（明确「仅供参考，不要改写它」），上限 12000 字；多轮「补充需求」沿用首轮建立的上下文。
+- 上下文只在发送时取值，切换选项不影响已经在跑的一轮。
+
+**验证**
+- Chrome 实测：光标在「## 第二节」内选词 → 附加「当前小节」→ 发送；请求里出现 3 条消息（编辑约束 / 第二节上下文 / 指令 + 选区），不含第一节、第三节
+- 新增 `extractSection` 与上下文消息的单测；`tsc`、`npm test`、`npm run build` 通过
+
+### 文档内 AI：快捷键可配置 + 技能直通（2026-11-19）
+
+**问题**
+- 文档内 AI 的入口快捷键写死为双击 Ctrl，用户无法按习惯更换。
+- 技能的产出一律送进右侧对话；有些技能（润色、格式化）本来就应该直接改文档，多一步复制粘贴。
+
+**实现**
+- `settingsStore` 新增 `inlineAIShortcut: 'doubleCtrl' | 'ctrlEnter' | 'off'`（默认双击 Ctrl），设置 → 快捷键页新增下拉可切换；`Ctrl+Enter` 会压过 CodeMirror 默认的「插入空行」。
+- 顶部星芒按钮的 tooltip 去掉硬编码的快捷键文案，避免配置后与实际不符。
+- `skills.json` 新增可选字段 `delivery: "chat" | "inline"`（默认 chat）；技能管理表单增加「结果去向」下拉。
+- `delivery = inline` 的划词技能：点击后读取技能提示词，直接打开文档内 AI 浮层并自动执行；提示词作为额外 system 消息注入，浮层显示「技能：xx」角标并隐藏快捷意图。读取失败时回退到原来的右侧对话流程。
+- `skill-guide.md` 补充 `delivery` 字段与行为说明。
+
+**验证**
+- Chrome 模拟 Tauri：把快捷键设为 Ctrl+Enter 后，正文内按 Ctrl+Enter 可打开创作浮层；划词点击 `delivery: inline` 的「改写」技能，浮层自动流式输出并带「技能：改写」角标，请求里包含技能提示词
+- `npx tsc --noEmit`、`npm test`、`npm run build` 通过
+
+### 文档内 AI：浮层可拖动与浮栏细节（2026-11-19）
+
+**问题**
+- 文档内 AI 浮层默认贴着选区，容易挡住正在看的内容，且不能挪动。
+- 设置 → 快捷键里的「文档内 AI 快捷键」下拉占满整行，把左侧名称挤到很窄，和其他页的两栏布局不一致。
+- 划词浮栏右侧的切换按钮是灰色小图标，和左侧星芒风格不统一，也没有分隔线。
+
+**实现**
+- 浮层顶部新增拖动柄（`GripHorizontal`）：按住可移动浮层，位置限制在视口内；拖动后不再跟随选区锚点，窗口缩放时自动夹回视口。输入区 / 结果区不参与拖动，避免和选字冲突。
+- 快捷键下拉改为和其他设置项一致的两栏布局（左右各 50%）。
+- 右侧「工具条 ↔ 格式条」切换按钮改用强调色、图标尺寸与星芒一致，并在左侧加分隔线。
+
+**验证**
+- Chrome 实测：拖动柄可移动浮层并在窗口缩放后仍在视口内；浮栏右侧按钮为强调色且带分隔线
+- `npx tsc --noEmit`、`npm test`、`npm run build` 通过
+
+### 云端版本对比增加保存时间（2026-11-19）
+
+**问题**
+- 打开已缓存云端文档时，弹窗只对比大小 / 行数 / SHA-256，看不出两边各自是什么时候保存的，难以判断哪一份更新。
+
+**实现**
+- `ContentComparison` 增加 `localSavedAt` / `remoteSavedAt`；`compareContent` 新增可选的 `SavedAtInput`。保存时间只用于展示，**不参与** `identical` 判定。
+- 云端时间取 PROPFIND 的 `getlastmodified`（`statRemote().modified`）；新增 `parseServerTime`，同时兼容 RFC 1123 与 ISO 8601。
+- 本地时间取缓存镜像的文件修改时间（`get_file_meta`）。「打开云端」的冲突路径在下载覆盖镜像**之前**取值，避免显示成刚下载的时间。
+- 新增 `formatSavedAt`，按本地时区输出 `YYYY-MM-DD HH:mm`；未知时显示 `—`（服务器不给 Last-Modified、缓存被清理等）。
+- 16 种语言补充 `cloud.versionSavedAt`。
+- dev 构建注册 `__yiziCheckRemoteVersion()`：在控制台执行即可绕过 20 秒节流、立即校验当前标签，便于复现弹窗（生产构建会被摇掉）。
+
+**验证**
+- `npx tsc --noEmit` 通过
+- `tests/remoteVersion.test.ts` 11 通过
+- `npm run build` 通过
+
+### 划词入口图标改为星芒（2026-11-19）
+
+**问题**
+- 划词浮栏最左侧用的是 16px 的彩色应用图标 PNG：静态时像 logo 而不是按钮，用户不容易意识到可以点（当前实际是「工具条 ↔ 格式条」切换）。
+- 先试过「向外扩散的呼吸圆环」，但浮栏很紧凑（按钮 22×24、图标 16px），扩散会挤到相邻按钮和分隔线；换成 1px 上浮回弹后又太不明显。
+- 这个位置后续要作为 AI 功能的统一入口，彩色位图既不能跟随主题，也没法承载状态（激活 / 有新功能）。
+
+**实现**
+- 新增 `components/SelectionAIIcon.tsx`：四角星芒 SVG（主星 + 右上小星两个 path），`fill: currentColor`，取工具栏强调色 `--sel-toolbar-accent`，深色主题下也能自洽。
+- 分段动效（全部发生在 16px 图标内部，不向外扩散）：
+  - 出现：主星 460ms 缩放旋转弹入，小星延迟 110ms 点亮；
+  - 静置：小星每 6s「眨」一次（0.72 → 1 透明度、1.22 倍缩放），其余时间完全静止；
+  - 悬停：根节点 `scale(1.12) rotate(12deg)`，180ms 弹性过渡，不打断子元素动画。
+- CSS 用 `transform-box: fill-box` 让两个 path 各自绕自身中心缩放。
+- 设置页预览用的同一图标，但动效选择器限定在 `.selection-toolbar-icon-btn` 内，预览保持静止。
+- `prefers-reduced-motion: reduce` 下不播放动画、悬停也不旋转。
+- 点击行为**暂不改变**（仍是切换工具条 / 格式条），等 AI 菜单位置确定后统一改语义；星芒已预留 `.is-ai-active` 状态位。
+
+**验证**
+- `npx tsc --noEmit` 通过
+- `npm run build` 通过
+- 观察方式：dev 客户端划词唤出浮栏，主星先弹入、小星随后亮起，之后每 6 秒轻眨一次
+
+### 测试：修正 Windows 换行导致的 CSS 断言误报（2026-11-19）
+
+**问题**
+- `tests/verticalRhythm.test.ts` 用 `css.indexOf('.ys-slide {\n  position: absolute;')` 匹配源码，而仓库在 Windows 上按 `core.autocrlf=true` 检出为 CRLF，多行选择器永远匹配不到，2 个用例必失败（与代码无关）。
+
+**实现**
+- 读取 `slideshow.css` 后先 `replace(/\r\n?/g, '\n')` 归一化行尾，断言不再依赖工作区换行符。
+
+**验证**
+- `npm test`：626 通过，0 失败
 
 ### 任务列表输入法 NBSP（2026-11-15）
 
@@ -23,10 +1149,81 @@
 - `npm test`：567 通过
 - `npm run build` 通过
 
-## v0.4.5
+### 实时模式表格交互优化（2026-11-19）
 
-> **预发布**（2026-11-15）：Linux 专用修复版。用户向说明见 `docs/changelog/CHANGELOG-V0.4.5.md`。
-> **发布范围**：仅发布 Linux 包（deb / AppImage）；Windows / macOS 保持 v0.4.4 为 Latest，不生成 `latest.json`。
+**问题**
+- 单元格内划词高亮使用浏览器默认色，与主题无关：Shadow DOM 内的 `::selection` 不继承宿主页面的规则。
+- `Tab` / `Enter` 只退出编辑，不能跳到下一格；方向键完全不能切格。
+- 在 A 格编辑后点击 B 格，第一次点击只让 A 失焦，需要点第二次才能进入 B。
+- 选中整行 / 整列后点工具栏格式无反应；在单元格内选字加粗会把 `**` 插到表格外。
+- 单元格内输入法组字时按 Enter / 方向键会误触发增行、跳格。
+
+**实现**
+- Shadow 样式补 `::selection`，使用 `--editor-selection-bg` / `--editor-text`，深浅主题自动适配。
+- 新增 `lib/tableCells.ts`：Tab / Shift+Tab、Enter、方向键的目标计算；Tab / Enter 在末行自动增行，占位单元格自动跳过。
+- 整表是 `Decoration.replace` widget，提交会重建 DOM：新增模块级 `pendingCellState`，由新 widget 在 `queueMicrotask` + rAF 中恢复焦点、光标与矩形框选（后台窗口 rAF 被节流时也能立刻恢复）。
+- 点击换格改为「记录目标格与点击横向比例 → 提交旧格 → 重建后恢复」；方向键左右仅在文本首 / 尾切格，上下直接切格。
+- 工具栏格式按钮增加 `keepTableFocus`，保住单元格焦点与选区；`insertMarkdown` 先由 `tryFormatInTable` 接管单元格文本与整行 / 整列格式。
+- 点工具栏时不再清除表格框选（`.toolbar` / `.selection-toolbar` 白名单）。
+- 输入法组字期间不拦截 Enter / 方向键。
+
+**验证**
+- 新增 `tests/tableCells.test.ts`（17 条）
+- `npx tsc --noEmit` 通过；`npm test` 584 通过；`npx vite build` 通过
+- 浏览器实测 7 项交互、整行 / 整列格式化、深浅主题选区色
+
+### 行内与块级格式 toggle（2026-11-19）
+
+**问题**
+- 正文选中文字连续点加粗会不断叠加 `**`；斜体、删除线、行内代码、高亮、上下标同样。
+- 标题 / 列表 / 引用连点会叠前缀（如 `# # `）；光标在行中间时前缀插在光标处；缩进行会从 `  - item` 变成 `-   item`。
+
+**实现**
+- 新增 `lib/inlineWrap.ts`：统一的包裹 / 去包裹规则，覆盖「选中标记内部文字」「选区外侧紧贴标记」「粗斜嵌套不误拆」，表格与正文共用同一份实现。
+- `insertMarkdown` 的 `wrap` / `tag` 模式改用 `planInlineToggle`，一次事务完成替换并恢复选区。
+- 新增 `lib/blockFormat.ts`：标题同级取消、换级直接替换；无序 / 有序 / 任务列表与引用支持 toggle；列表类型互转；有序列表自动编号；按整行处理、保留缩进、跳过空行。
+- 表格侧行内格式改为复用同一套规则，行为与正文一致。
+
+**验证**
+- 新增 `tests/inlineWrap.test.ts`（11 条）、`tests/blockFormat.test.ts`（16 条）
+- `npx tsc --noEmit` 通过；`npm test` 611 通过；`npx vite build` 通过
+- 浏览器实测加粗 / 斜体 / 删除线 / 高亮 / 行内代码 / 上下标、H1–H3、无序 / 有序 / 任务列表、引用、缩进与多行混合
+
+### 划词工具条粘贴改用原生剪贴板（2026-11-19）
+
+**问题**
+- Windows 上用 `Ctrl+C` 复制后，点划词工具条的「粘贴」提示无法读取剪贴板。
+- WebView2 不授予 `navigator.clipboard.readText()` 所需的 `clipboard-read` 权限；表格右键菜单此前看起来正常，只是因为有一份进程内副本 `lastTableClipboard` 兜底，并未真正读取系统剪贴板。
+
+**实现**
+- 接入 `tauri-plugin-clipboard-manager`，固定在 `2.3.3`：2.4+ 要求 tauri 2.12，会引入 webview2-com 0.39，与项目固定的 0.38 / windows-core 0.61 冲突（`pdf_export.rs` 编译失败）。
+- capabilities 显式开放 `clipboard-manager:allow-read-text` / `clipboard-manager:allow-write-text`。
+- 新增 `lib/clipboard.ts`：Tauri 环境走原生插件，浏览器开发模式回退 Web API；写入保留 `execCommand` 兜底；读失败返回 `null`（与空剪贴板区分）。
+- 划词粘贴 / 复制、表格右键菜单、代码块复制、AI 回复复制统一走该封装；表格保留 200ms 超时兜底。
+
+**验证**
+- 通过 WebView2 CDP 直接调用插件：读到外部写入的 `PASTE_PROBE_2026`；写入 `WRITE_PROBE_777` 后 `Get-Clipboard` 一致。
+- `npx tsc --noEmit` 通过；`npm test` 611 通过
+
+### 划词格式条（2026-11-19）
+
+**需求**
+- 划词助手增加「格式条」：与主格式工具栏同源的移动格式条，点击最左侧品牌图标在工具条 / 格式条之间切换并持久化。
+- 设置 → 划词助手 拆成「工具栏功能 / 格式栏功能」两个标签；格式支持排序与显示 / 隐藏，预览下方提示可随时切换。
+- 标题只占一个图标，hover 展开 H1–H3；行内代码、公式的二级菜单与主工具栏一致。
+
+**实现**
+- 新增 `lib/selectionFormats.ts`：格式 id、默认顺序、动作参数、规范化 / 排序 / 显示开关；`settingsStore` 升 v26，新增 `selectionBarMode` / `selectionFormats` / `selectionModeHintSeen`。
+- 新增 `SelectionFormatBar`：纯图标渲染；二级菜单 portal 到 body + fixed 定位（浮层 `overflow` 会裁掉内联菜单）；链接默认隐藏，启用后直接插入 `[文字](url)`。
+- `SelectionToolbarView` 增加品牌按钮与两栏切换；`SelectionToolbar` 负责切换时 260ms 宽度收放（与顶部格式栏同缓动）以及一次性切换提示。
+- `Editor` 抽出 `applyMarkdown`，划词格式与主工具栏 / 快捷键共用同一套 toggle、标题换级、表格接管逻辑。
+- 设置页：两个 tab、模式开关（切换时同步预览与 tab）、排序 / 显示 / 恢复默认；预览标题改为「划词栏预览」。
+- 两种模式高度统一（内容 24px / 浮层总高 34px），切换无纵向位移；品牌图标去掉强制外框，固定 16×16 + `object-fit: contain`。
+
+**验证**
+- 新增 `tests/selectionFormats.test.ts`（10 条）
+- `npx tsc --noEmit`、`npm test` 621、`npx vite build`、`check-i18n --strict`、`check-docs` 通过
+- 浏览器实测品牌切换、加粗 toggle、标题 / 代码块二级菜单、刷新后保持、设置排序 / 隐藏 / 恢复默认、首次提示与高度稳定
 
 ### Linux 文件关联修复（2026-11-15）
 

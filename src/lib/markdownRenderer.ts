@@ -1,7 +1,7 @@
 import MarkdownIt from 'markdown-it'
 import taskLists from 'markdown-it-task-lists'
 import footnote from 'markdown-it-footnote'
-import hljs from 'highlight.js'
+import hljs, { AUTO_LANGUAGES } from './highlightCore.ts'
 import { generateHeadingId } from './headingId.ts'
 import { splitFrontMatter } from './frontMatter.ts'
 import { normalizeMarkdownMarkers } from './markdownMarkerNbsp.ts'
@@ -232,17 +232,23 @@ export function createMarkdownIt(
     langPrefix: 'language-',
     linkify: true,
     typographer: false,
-    highlight: function (str: string, lang: string): string {
-      // 如果指定了语言且 highlight.js 支持该语言
-      if (lang && hljs.getLanguage(lang)) {
-        try {
-          const result = hljs.highlight(str, { language: lang, ignoreIllegals: true })
-          return `<pre class="hljs" data-lang="${lang}"><code class="language-${lang}">${result.value}</code></pre>`
-        } catch (__) {}
+    highlight: function (str: string, info: string): string {
+      // info 可能带附加信息（如 `js title="x"`），只取第一个 token 作为语言。
+      const language = (info || '').trim().split(/\s+/)[0]
+      const langAttr = md.utils.escapeHtml(language)
+      // 明确指定了语言：只高亮已注册语言；未注册的按纯文本处理，避免 highlightAuto 误判。
+      if (language) {
+        if (hljs.getLanguage(language)) {
+          try {
+            const result = hljs.highlight(str, { language, ignoreIllegals: true })
+            return `<pre class="hljs" data-lang="${langAttr}"><code class="language-${langAttr}">${result.value}</code></pre>`
+          } catch (__) {}
+        }
+        return `<pre class="hljs" data-lang="${langAttr}"><code>${md.utils.escapeHtml(str)}</code></pre>`
       }
-      // 尝试自动检测语言
+      // 没有标注语言时才自动识别，且只在前述常用语言里猜。
       try {
-        const result = hljs.highlightAuto(str)
+        const result = hljs.highlightAuto(str, AUTO_LANGUAGES)
         return `<pre class="hljs" data-lang="auto"><code>${result.value}</code></pre>`
       } catch (__) {}
       // 降级：转义 HTML
