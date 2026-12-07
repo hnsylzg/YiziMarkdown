@@ -1554,6 +1554,57 @@ svg.markmap {
   vertical-align: middle;
 }
 
+/* 文档内 HTML iframe：宽度占满内容列，高度用 HTML 声明的 height
+   （与窗口宽度无关 —— 这样实时模式的高度图估计才能和实测一致；
+   也避免窗口缩放时整窗重排带来的滚动跳动）。
+   原始 HTML 会先经 htmlSanitize 过滤，只留下 http(s) / 协议相对 src。 */
+.editor-content iframe,
+.reader-content iframe,
+.ys-slide iframe {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  border: 0;
+  border-radius: var(--radius-md);
+  margin: 0.8em 0;
+  background: var(--editor-surface);
+}
+
+/* ====== 实时模式 iframe 覆盖层（见 lib/iframeOverlay.ts） ======
+   CodeMirror 会回收视口外 widget 的 DOM；iframe 一旦离开文档就会重新加载
+   （视频停止 / 自动重播）。所以 widget 里只放占位槽，iframe 本体常驻在这个
+   覆盖层里：它是滚动容器的绝对定位子元素，随内容一起滚动，不随 widget 回收。 */
+.cm-md-iframe-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.cm-md-iframe-layer .cm-md-iframe-overlay {
+  position: absolute;
+  display: none;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--editor-surface);
+  pointer-events: auto;
+}
+
+/* 块级 HTML 里的 iframe 占位槽：与覆盖层 iframe 同尺寸。
+   高度由 widget 按 HTML 声明的 height 写入（与窗口宽度无关）。 */
+.cm-md-iframe-slot--block {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  border: 0;
+  border-radius: var(--radius-md);
+  margin: 0.8em 0;
+  background: var(--editor-surface);
+}
+
 /* Inline images (text before/after in the same paragraph) must stay on the text
    baseline. prose/themes give every img 1em+ vertical margins, which inflates the
    line box so much that the image looks like it occupies its own line.

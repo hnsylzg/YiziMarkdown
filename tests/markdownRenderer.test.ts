@@ -119,3 +119,26 @@ test('markmap 大小写与 info string 后缀都能识别', () => {
   const html = getMarkdownIt().render('```Markmap title="demo"\n# 根\n```')
   assert.ok(html.includes('class="markmap"'), html)
 })
+
+// ====== renderSanitizedMarkdown：预览 HTML 必须经过用户 HTML 清洗 ======
+// 背景：设置页的 MarkdownEditPreview 此前直接把 renderMarkdown 的输出塞进
+// dangerouslySetInnerHTML，是全部 HTML 入口里唯一没清洗的一条（导入恶意
+// 主题 / 片段即可执行脚本）。jsdom 提供 window 后动态加载被测模块。
+import { JSDOM } from 'jsdom'
+
+const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://example.test/' })
+;(globalThis as any).window = dom.window
+;(globalThis as any).document = dom.window.document
+Object.defineProperty(globalThis, 'navigator', { value: dom.window.navigator, configurable: true })
+
+const { renderSanitizedMarkdown } = (await import('../src/lib/markdownRenderer.ts')) as any
+
+test('renderSanitizedMarkdown：移除 script 与 javascript: iframe，保留正常渲染', () => {
+  assert.equal(typeof renderSanitizedMarkdown, 'function', 'renderSanitizedMarkdown 应存在')
+  const html = renderSanitizedMarkdown(
+    '<script>alert(1)</script>\n\n<iframe src="javascript:alert(1)"></iframe>\n\n**hi**\n',
+  )
+  assert.ok(!html.includes('<script'), 'script 必须被移除')
+  assert.ok(!html.includes('javascript:'), 'javascript: iframe 必须被移除')
+  assert.match(html, /<strong>hi<\/strong>/, '正常 markdown 渲染保留')
+})

@@ -7,6 +7,8 @@ import {
   pointInRect,
   shouldExitZenOnEscape,
   zenScrollbarRight,
+  pickScrollPaneIndex,
+  shouldSwitchScrollTarget,
   ZEN_TIMING,
   zenEnterTotalMs,
   zenExitTotalMs,
@@ -100,4 +102,37 @@ test('禅模式下实时模式「页面工作区」一并消隐：只留内容�
   assert.match(card[1], /background:\s*transparent/)
   assert.match(card[1], /border-color:\s*transparent/)
   assert.match(card[1], /border-radius:\s*0/)
+})
+
+test('自绘滚动条选择可见的编辑栏：收起栏(0 宽)不参与，并排时跟随焦点/当前栏', () => {
+  const collapsed = { width: 0, height: 0, open: false, hasFocus: false }
+  const source = { width: 600, height: 800, open: true, hasFocus: false }
+  const visual = { width: 600, height: 800, open: true, hasFocus: false }
+
+  // 默认可视化单栏：第一个 .cm-scroller 是收起的源码栏，必须跳过
+  assert.equal(pickScrollPaneIndex([collapsed, visual]), 1)
+  // 源码单栏
+  assert.equal(pickScrollPaneIndex([source, collapsed]), 0)
+  // 并排且无焦点信息：默认选靠右的可视化栏
+  assert.equal(pickScrollPaneIndex([source, visual]), 1)
+  // 并排：焦点在源码栏
+  assert.equal(pickScrollPaneIndex([{ ...source, hasFocus: true }, visual]), 0)
+  // 当前跟踪的目标仍有效时保持不变（用户正在滚动的那一栏）
+  assert.equal(pickScrollPaneIndex([source, visual], 0), 0)
+  // 当前目标失效（被收起）时重新挑
+  assert.equal(pickScrollPaneIndex([collapsed, visual], 0), 1)
+  // 尺寸不足 / 未展开的一律不可用
+  assert.equal(pickScrollPaneIndex([{ width: 20, height: 800, open: true, hasFocus: false }, collapsed]), -1)
+  assert.equal(pickScrollPaneIndex([{ width: 600, height: 800, open: false, hasFocus: false }]), -1)
+})
+
+test('并排滚动同步：只有用户真正操作的那一栏才接管滚动条', () => {
+  // 指针在栏内（滚轮 / 点滚动条）
+  assert.equal(shouldSwitchScrollTarget({ pointerInside: true, hasFocus: false, dragging: false }), true)
+  // 键盘滚动：焦点在栏内
+  assert.equal(shouldSwitchScrollTarget({ pointerInside: false, hasFocus: true, dragging: false }), true)
+  // 另一栏由联动逻辑程序化滚动：指针和焦点都不在它里面，不能抢走滚动条
+  assert.equal(shouldSwitchScrollTarget({ pointerInside: false, hasFocus: false, dragging: false }), false)
+  // 拖拽细条期间目标锁定，联动滚动不能改变它
+  assert.equal(shouldSwitchScrollTarget({ pointerInside: true, hasFocus: true, dragging: true }), false)
 })

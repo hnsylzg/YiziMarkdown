@@ -11,6 +11,7 @@ import { loadThemeCatalog } from '../lib/themeCatalog'
 import { enterFullscreen, exitFullscreen, isFullscreenActive, shouldKeepFullscreenOnExit, toggleFullscreen } from '../lib/fullscreen'
 import { useWindowStateStore } from '../stores/windowStateStore'
 import { resolveLocalImageSrc } from '../lib/localImages'
+import { sanitizeUserHtml } from '../lib/htmlSanitize'
 import { buildTiles, delayFor, impulseVars, tileTotalDuration, tileConfigFor, TILE_ANIM_IDS, TILE_VARIANTS, type SlideAnim } from '../lib/slideTiles'
 import {
   SLIDE_FONT_WEIGHTS, SLIDE_FONT_SCALE, SLIDE_FILL,
@@ -240,11 +241,11 @@ export default function Slideshow({
     const cache = htmlCacheRef.current
     let html = cache.get(index)
     if (html === undefined) {
-      html = buildSlideHtml(slide, {
+      html = sanitizeUserHtml(buildSlideHtml(slide, {
         pluginExtenders,
         deckTocHtml,
         meta: slideMetaRef.current,
-      })
+      }))
       cache.set(index, html)
     }
     return html

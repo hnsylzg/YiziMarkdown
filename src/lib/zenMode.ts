@@ -122,6 +122,62 @@ export function zenScrollbarRight(editorRight: number, viewportWidth: number, pa
   return panelFolded ? viewportWidth : editorRight
 }
 
+/** 一个候选滚动容器（编辑器栏）的可见性描述 */
+export interface ScrollPaneCandidate {
+  width: number
+  height: number
+  /** 所属栏是否展开（收起的栏仍挂着 DOM，但宽高为 0） */
+  open: boolean
+  /** 容器内是否包含当前焦点 */
+  hasFocus: boolean
+}
+
+/**
+ * 自绘滚动条应该跟踪哪一栏。
+ *
+ * 编辑器可能同时挂载两个 `.cm-scroller`（收起的源码栏 + 可视化栏）。收起的栏
+ * 宽高为 0，直接测量会失败、细条完全不渲染。优先顺序：
+ *  1. 当前正在跟踪且仍可用的栏（用户正在滚动/点击的那一栏）；
+ *  2. 包含焦点的栏；
+ *  3. 最后一个可用栏（并排时可视化栏在右）。
+ * 全部不可用返回 -1。
+ */
+export function pickScrollPaneIndex(
+  candidates: readonly ScrollPaneCandidate[],
+  currentIndex = -1,
+): number {
+  const usable = (c: ScrollPaneCandidate) => c.open && c.width >= 80 && c.height >= 40
+  if (currentIndex >= 0 && currentIndex < candidates.length && usable(candidates[currentIndex])) {
+    return currentIndex
+  }
+  const focused = candidates.findIndex((c) => usable(c) && c.hasFocus)
+  if (focused >= 0) return focused
+  for (let i = candidates.length - 1; i >= 0; i--) {
+    if (usable(candidates[i])) return i
+  }
+  return -1
+}
+
+/** 判断某个 scroll 事件是否代表「用户正在操作这一栏」 */
+export interface ScrollTargetSwitchContext {
+  /** 指针当前是否在该栏矩形内 */
+  pointerInside: boolean
+  /** 该栏是否包含焦点（键盘滚动） */
+  hasFocus: boolean
+  /** 是否正在拖拽细条（拖动期间目标锁定） */
+  dragging: boolean
+}
+
+/**
+ * 并排模式下两栏的滚动是联动的：滚动可视化栏会程序化滚动源码栏，源码栏也会
+ * 触发 scroll 事件。不能把联动产生的滚动当成用户意图，否则滚动条会中途跳到
+ * 另一栏。只有指针在栏内、或焦点在栏内（键盘）的滚动才接管；拖拽期间目标固定。
+ */
+export function shouldSwitchScrollTarget(ctx: ScrollTargetSwitchContext): boolean {
+  if (ctx.dragging) return false
+  return ctx.pointerInside || ctx.hasFocus
+}
+
 /** 缓动：easeInOutCubic（收折/展开都用它：起步柔和、中段利落、收尾缓缓落定） */
 export function easeInOutCubic(t: number): number {
   const x = Math.min(1, Math.max(0, t))

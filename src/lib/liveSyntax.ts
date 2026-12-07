@@ -151,6 +151,48 @@ export function parseHtmlTag(raw: string): ParsedHtmlTag | null {
   return { closing, selfClosing, name, attrs }
 }
 
+/**
+ * iframe src 白名单：http(s) 与协议相对（`//host/…`，B 站等嵌入代码的常见写法）
+ * 都允许；javascript: / data: / 空值一律拒绝。清洗（htmlSanitize）与实时模式
+ * 行内 iframe（cm-live-render）共用这一份判断，避免两处漂移。
+ */
+export function isEmbeddableIframeSrc(src: string): boolean {
+  const s = src.trim()
+  return /^https?:\/\//i.test(s) || /^\/\/[^/\s]/.test(s)
+}
+
+/**
+ * 把可嵌入的 iframe src 规范化成绝对地址：
+ * 协议相对 `//host/…` 补成 `https:`。应用运行在 Tauri 的 `tauri://` 自定义
+ * 协议下时，`//host` 会被解析成 `tauri://host` 而加载失败；导出 / 预览也
+ * 需要一个确定的目标协议。用户显式写的 http(s) 原样保留。
+ */
+export function normalizeEmbedIframeSrc(src: string): string {
+  const s = src.trim()
+  return s.startsWith('//') ? `https:${s}` : s
+}
+
+/**
+ * 行内 iframe 的完整范围：
+ *  · 自闭合 `<iframe … />`：只覆盖开标签本身；
+ *  · 成对形式：延伸到 `</iframe>` 的 `>`；
+ *  · 开标签后没有闭合标签：返回 null（保持原样，不猜范围）。
+ */
+export function inlineIframeSpan(
+  text: string,
+  tagStart: number,
+  tagEnd: number,
+  selfClosing: boolean,
+): { start: number; end: number } | null {
+  if (selfClosing) return { start: tagStart, end: tagEnd }
+  const lower = text.toLowerCase()
+  const closeIdx = lower.indexOf('</iframe', tagEnd)
+  if (closeIdx < 0) return null
+  const closeEnd = text.indexOf('>', closeIdx)
+  if (closeEnd < 0) return null
+  return { start: tagStart, end: closeEnd + 1 }
+}
+
 /** 行内 HTML 里允许跟随渲染的 CSS 属性（其余属性忽略，避免改写编辑器布局） */
 const ALLOWED_STYLE_PROPS = new Set([
   'color', 'background-color', 'font-weight', 'font-style', 'font-size',
@@ -178,6 +220,55 @@ export const VOID_HTML_TAGS = new Set([
   'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
   'link', 'meta', 'param', 'source', 'track', 'wbr',
 ])
+
+/**
+ * 容器型 HTML 标签：Markdown 解析器会在空行处截断 HTMLBlock（Lezer 的
+ * HTMLBlock 类型 6 也一样）。但预览的 markdown-it 输出保留了开标签，
+ * 空行后的段落仍会落在容器里；实时模式如果把首段替换成 widget，容器就会被
+ * 浏览器自动闭合，空行后的内容跑到引用/ div 外面。
+ *
+ * 这里在实时模式里做一次配对：首段有未闭合的容器标签时，把范围延伸到对应
+ * 闭合标签所在行。找不到闭合标签就不扩展，避免把后续正文整篇吞掉。
+ */
+const HTML_CONTAINER_TAGS = new Set([
+  'blockquote', 'div', 'section', 'article', 'aside', 'header', 'footer',
+  'nav', 'main', 'figure', 'figcaption', 'details', 'summary', 'table',
+  'thead', 'tbody', 'tfoot', 'tr', 'td', 'th', 'ul', 'ol', 'li', 'dl',
+  'dt', 'dd', 'center', 'fieldset', 'address',
+])
+
+const HTML_TAG_SCAN_RE = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<![^>]*>|<\/?([a-zA-Z][a-zA-Z0-9:-]*)(?:\s[^<>]*?)?(\/?)>/g
+
+/**
+ * 如果 `[from, to)` 是一个未闭合容器标签的首段，返回延伸后的结束位置；
+ * 否则原样返回 `to`。调用方必须传入完整文档文本，返回值是绝对位置。
+ */
+export function extendHtmlContainerBlock(docText: string, from: number, to: number): number {
+  const rest = docText.slice(from)
+  const open = /^\s*<([a-zA-Z][a-zA-Z0-9:-]*)(?:\s[^<>]*?)?(\/?)>/.exec(rest)
+  if (!open) return to
+  const name = open[1].toLowerCase()
+  if (!HTML_CONTAINER_TAGS.has(name)) return to
+  if (open[2] === '/') return to
+
+  HTML_TAG_SCAN_RE.lastIndex = 0
+  let depth = 0
+  let m: RegExpExecArray | null
+  while ((m = HTML_TAG_SCAN_RE.exec(rest))) {
+    // 注释 / CDATA / 声明：`m[1]` 为空
+    if (!m[1] || m[1].toLowerCase() !== name) continue
+    const text = m[0]
+    if (/^<\s*\//.test(text)) depth--
+    else if (!/\/\s*>$/.test(text)) depth++
+    if (depth === 0) {
+      const closeEnd = from + m.index + text.length
+      // 把闭合标签所在行的剩余内容也带上，避免同一行后面的 HTML 被丢掉。
+      const lineEnd = docText.indexOf('\n', closeEnd)
+      return Math.max(to, lineEnd === -1 ? docText.length : lineEnd)
+    }
+  }
+  return to
+}
 
 // ---------------------------------------------------------------------------
 // 表格对齐

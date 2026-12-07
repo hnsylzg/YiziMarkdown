@@ -15,6 +15,7 @@ import {
   Plus, Sparkles, Square, Sun, Type, X,
 } from 'lucide-react'
 import { renderMarkdown } from '../lib/markdownRenderer'
+import { sanitizeUserHtml } from '../lib/htmlSanitize'
 import { extendMarkdownIt, getMarkdownPluginIds, postRender as pluginPostRender } from '../plugins/registry'
 import { postRenderCore } from '../renderers/index'
 import { computeOutlineItems } from '../lib/headingId'
@@ -122,7 +123,7 @@ function BookPage({ html, index, side, front }: FlipPage & { front?: string }) {
       data-front={front || undefined}
       data-page={index >= 0 ? index : undefined}
     >
-      <div className="reader-page-inner reader-content" dangerouslySetInnerHTML={{ __html: html }} />
+      <div className="reader-page-inner reader-content" dangerouslySetInnerHTML={{ __html: sanitizeUserHtml(html) }} />
       {index >= 0 && !front && <span className="reader-folio">{index + 1}</span>}
     </div>
   )
@@ -136,7 +137,7 @@ function BookPage({ html, index, side, front }: FlipPage & { front?: string }) {
  */
 function stripHtmlIds(html: string): string {
   const holder = document.createElement('div')
-  holder.innerHTML = html
+  holder.innerHTML = sanitizeUserHtml(html)
   for (const el of Array.from(holder.querySelectorAll<HTMLElement>('[id]'))) {
     if (!el.closest('svg')) el.removeAttribute('id')
   }
@@ -414,7 +415,7 @@ export default function Reader({
       if (book) {
         // EPUB 已在解析阶段完成清洗、图片注入和链接改写；Mermaid 需要按
         // 当前阅读主题重渲染，避免把预览主题（或暗色）的图表带进浅色书页。
-        host.innerHTML = book.html
+        host.innerHTML = sanitizeUserHtml(book.html)
         if (host.querySelector('.mermaid')) {
           await postRenderMermaid(host, readThemePalette(measureRef.current, rootRef.current), false).catch(() => {})
         }
@@ -423,7 +424,7 @@ export default function Reader({
         const pluginExtenders = markdownPluginIds.length
           ? [(md: any) => extendMarkdownIt(md, markdownPluginIds, pluginConfigs)]
           : []
-        host.innerHTML = renderMarkdown(renderBody, pluginExtenders)
+        host.innerHTML = sanitizeUserHtml(renderMarkdown(renderBody, pluginExtenders))
         await postRenderCore(host, undefined, { htmlLabels: false }).catch(() => {})
         await pluginPostRender(host, enabledPlugins, pluginConfigs).catch(() => {})
         await resolveLocalImages(host, filePath)

@@ -17,6 +17,7 @@ import { colStyleClass, type SlideColAlign, type SlideColStyle } from './slideCo
 import type { SlideKind } from './slides'
 import type { PptxWarning } from './pptxTypes'
 import { escapeHtml } from './slideDeck'
+import { setSanitizedHtml } from './htmlSanitize.ts'
 import { rectOf } from './pptxTheme'
 import {
   SLIDE_CANVAS_HEIGHT,
@@ -301,7 +302,10 @@ export class PptxFrame {
     this.slideEl.className = classes.join(' ')
     if (spec.sectionNum) this.slideEl.setAttribute('data-num', String(spec.sectionNum))
     else this.slideEl.removeAttribute('data-num')
-    this.slideEl.innerHTML = spec.html || ''
+    // 用户文档里的原始 HTML 必须先清洗：这个 iframe 与主页面同源（父页面要读
+    // contentDocument 测量），<script> / on* 属性会在应用上下文执行。
+    // 与演示（Slideshow.tsx）使用同一份清洗策略，保证导出与屏幕所见一致。
+    setSanitizedHtml(this.slideEl, spec.html || '')
     if (this.chapterEl) this.chapterEl.textContent = spec.chapter || ''
     if (this.posEl) this.posEl.textContent = spec.pos || ''
 

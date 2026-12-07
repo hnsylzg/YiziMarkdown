@@ -15,8 +15,12 @@ import {
   decodeHtmlEntity,
   deleteTableColumns,
   deleteTableRows,
+  extendHtmlContainerBlock,
   inSpans,
   inlineCodeSpans,
+  inlineIframeSpan,
+  isEmbeddableIframeSrc,
+  normalizeEmbedIframeSrc,
   insertTableColumn,
   insertTableRow,
   isStandaloneImageLine,
@@ -60,6 +64,81 @@ test('parseHtmlTag：起止标签 / 自闭合 / 属性引号', () => {
   assert.equal(parseHtmlTag('<br/>')!.selfClosing, true)
   assert.equal(parseHtmlTag('<!-- comment -->'), null)
   assert.equal(parseHtmlTag('not a tag'), null)
+})
+
+test('isEmbeddableIframeSrc：http(s) 与协议相对 // 允许；javascript:/data:/空 拒绝', () => {
+  assert.ok(isEmbeddableIframeSrc('https://player.bilibili.com/embed'))
+  assert.ok(isEmbeddableIframeSrc('http://example.com/a'))
+  assert.ok(isEmbeddableIframeSrc('//player.bilibili.com/embed'), '协议相对 src 是 B 站嵌入代码的常见写法')
+  assert.ok(isEmbeddableIframeSrc('  //example.com/x  '), '两端空白应被忽略')
+  assert.ok(!isEmbeddableIframeSrc('javascript:alert(1)'))
+  assert.ok(!isEmbeddableIframeSrc('data:text/html,<script>alert(1)</script>'))
+  assert.ok(!isEmbeddableIframeSrc(''))
+  assert.ok(!isEmbeddableIframeSrc('/relative/only'))
+})
+
+test('normalizeEmbedIframeSrc：协议相对 // 补 https:（Tauri 自定义协议下 // 会解析成 tauri://）', () => {
+  assert.equal(normalizeEmbedIframeSrc('//player.bilibili.com/x'), 'https://player.bilibili.com/x')
+  assert.equal(normalizeEmbedIframeSrc('  //example.com/a  '), 'https://example.com/a')
+  assert.equal(normalizeEmbedIframeSrc('https://a.com/x'), 'https://a.com/x', '已是 https 不改')
+  assert.equal(normalizeEmbedIframeSrc('http://a.com/x'), 'http://a.com/x', '用户显式写的 http 不改')
+})
+
+test('inlineIframeSpan：自闭合只盖开标签；成对盖到 </iframe>；无闭合返回 null', () => {
+  // 自闭合：<iframe … /> —— 旧代码在这里 continue，原始标签文本会露出来
+  const sc = 'pre <iframe src="https://a.com/e" width="300" /> post'
+  const scStart = sc.indexOf('<iframe')
+  const scEnd = sc.indexOf('/>') + 2
+  assert.deepEqual(inlineIframeSpan(sc, scStart, scEnd, true), { start: scStart, end: scEnd })
+
+  // 成对：范围必须覆盖到 </iframe> 的 >
+  const paired = 'pre <iframe src="https://a.com/e"></iframe> post'
+  const pStart = paired.indexOf('<iframe')
+  const pEnd = paired.indexOf('>') + 1
+  const r = inlineIframeSpan(paired, pStart, pEnd, false)
+  assert.ok(r)
+  assert.equal(r.start, pStart)
+  assert.equal(r.end, paired.indexOf('</iframe>') + '</iframe>'.length)
+
+  // 开标签后完全没有闭合：返回 null（保持原样，不猜范围）
+  const unclosed = 'pre <iframe src="https://a.com/e"> post'
+  const uStart = unclosed.indexOf('<iframe')
+  const uEnd = unclosed.indexOf('>') + 1
+  assert.equal(inlineIframeSpan(unclosed, uStart, uEnd, false), null)
+})
+
+test('extendHtmlContainerBlock：跨空行补齐未闭合的 blockquote', () => {
+  const doc = '<blockquote>\n  第一段\n\n  第二段\n</blockquote>\n\nEND'
+  // Lezer 的 HTMLBlock 在第一个空行处截止；模拟它给出的首段范围
+  const firstEnd = doc.indexOf('\n\n')
+  const end = extendHtmlContainerBlock(doc, 0, firstEnd)
+  assert.ok(end > firstEnd, '应延伸到闭合标签之后')
+  assert.ok(doc.slice(0, end).includes('第二段'), '跨空行内容必须被包含')
+  assert.ok(doc.slice(0, end).trimEnd().endsWith('</blockquote>'))
+  assert.equal(end, doc.indexOf('</blockquote>') + '</blockquote>'.length)
+})
+
+test('extendHtmlContainerBlock：嵌套同名容器按深度配对', () => {
+  const doc = '<div>\n外层\n\n<div>内层</div>\n\n仍然在外层\n</div>\n\nEND'
+  const firstEnd = doc.indexOf('\n\n')
+  const end = extendHtmlContainerBlock(doc, 0, firstEnd)
+  assert.ok(doc.slice(0, end).includes('仍然在外层'))
+  assert.equal(end, doc.indexOf('</div>\n\nEND') + '</div>'.length)
+})
+
+test('extendHtmlContainerBlock：完整标签 / 无闭合标签 / 非容器标签都不扩展', () => {
+  const complete = '<blockquote>\n完整\n</blockquote>\n'
+  assert.equal(
+    extendHtmlContainerBlock(complete, 0, complete.indexOf('</blockquote>')),
+    complete.indexOf('</blockquote>') + '</blockquote>'.length,
+  )
+
+  const unclosed = '<blockquote>\n没有闭合\n\n后续正文\n'
+  const firstEnd = unclosed.indexOf('\n\n')
+  assert.equal(extendHtmlContainerBlock(unclosed, 0, firstEnd), firstEnd)
+
+  const p = '<p>段落</p>\n\n后续\n'
+  assert.equal(extendHtmlContainerBlock(p, 0, p.indexOf('\n\n')), p.indexOf('\n\n'))
 })
 
 test('sanitizeInlineStyle：只保留文字视觉属性，危险值丢弃', () => {

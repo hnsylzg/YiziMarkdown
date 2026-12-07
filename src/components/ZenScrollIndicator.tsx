@@ -10,7 +10,12 @@
  * 交互：可以直接拖动细条滚动（触摸板用户也能用）；不抢编辑器焦点。
  */
 import { useEffect, useRef, useState } from 'react'
-import { zenScrollbarRight } from '../lib/zenMode'
+import {
+  zenScrollbarRight,
+  pickScrollPaneIndex,
+  shouldSwitchScrollTarget,
+  type ScrollPaneCandidate,
+} from '../lib/zenMode'
 
 interface Geometry {
   /** 细条左边缘（视口坐标） */
@@ -46,6 +51,8 @@ export default function ZenScrollIndicator({ active, suppressed = false, stickRi
   /** 指针贴近滚动条区域（像原生 overlay 那样，靠近即显形） */
   const [nearEdge, setNearEdge] = useState(false)
   const scrollerRef = useRef<HTMLElement | null>(null)
+  /** 最近一次指针位置：用于区分「用户滚动」和并排联动的程序化滚动 */
+  const pointerRef = useRef<{ x: number; y: number } | null>(null)
   const geomRef = useRef<Geometry | null>(null)
   const dragRef = useRef<{ startY: number; startScroll: number } | null>(null)
   const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -91,32 +98,90 @@ export default function ZenScrollIndicator({ active, suppressed = false, stickRi
     measureRef.current = measure
 
     let ro: ResizeObserver | null = null
-    let boundEl: HTMLElement | null = null
-    const onScroll = () => {
+    let boundEls: HTMLElement[] = []
+
+    const describe = (el: HTMLElement): ScrollPaneCandidate => {
+      const rect = el.getBoundingClientRect()
+      const pane = el.closest('.editor-pane')
+      return {
+        width: rect.width,
+        height: rect.height,
+        open: !pane || !pane.classList.contains('editor-pane--collapsed'),
+        hasFocus: el.contains(document.activeElement),
+      }
+    }
+
+    const pointedAt = (el: HTMLElement): boolean => {
+      const p = pointerRef.current
+      if (!p) return false
+      const rect = el.getBoundingClientRect()
+      return p.x >= rect.left && p.x <= rect.right && p.y >= rect.top && p.y <= rect.bottom
+    }
+
+    /**
+     * 编辑器可能同时挂载两个 .cm-scroller：收起的源码栏（0×0）排在可视化栏前面，
+     * 直接拿第一个会导致测量失败、细条完全不渲染。这里只在可见栏里挑。
+     */
+    const repick = () => {
+      if (scrollerRef.current && boundEls.includes(scrollerRef.current)) {
+        const d = describe(scrollerRef.current)
+        if (d.open && d.width >= 80 && d.height >= 40) return
+      }
+      const idx = pickScrollPaneIndex(boundEls.map(describe), -1)
+      scrollerRef.current = idx >= 0 ? boundEls[idx] : null
+    }
+
+    const onScroll = (e: Event) => {
+      const el = e.currentTarget as HTMLElement
+      // 并排模式下两栏滚动是联动的：滚动可视化栏会程序化滚动源码栏，
+      // 后者也会发 scroll 事件。只有指针/焦点确实在该栏内时才接管细条，
+      // 否则滚动到底部会被另一栏的同步滚动抢走。
+      const d = describe(el)
+      const owns = shouldSwitchScrollTarget({
+        pointerInside: pointedAt(el),
+        hasFocus: el.contains(document.activeElement),
+        dragging: dragRef.current != null,
+      })
+      if (owns && d.open && d.width >= 80 && d.height >= 40) scrollerRef.current = el
       measure()
       setScrolling(true)
       if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current)
       scrollTimerRef.current = setTimeout(() => setScrolling(false), 900)
     }
-    const bind = (el: HTMLElement | null) => {
-      if (boundEl === el) {
-        measure()
-        return
-      }
-      boundEl?.removeEventListener('scroll', onScroll)
-      ro?.disconnect()
-      boundEl = el
+    /** 点击/聚焦哪一栏，细条就回到哪一栏 */
+    const onFocusIn = (e: Event) => {
+      const el = e.currentTarget as HTMLElement
+      if (scrollerRef.current === el) return
+      const d = describe(el)
+      if (!d.open || d.width < 80 || d.height < 40) return
       scrollerRef.current = el
-      if (el) {
-        el.addEventListener('scroll', onScroll, { passive: true })
-        // 内容增减（打字、插图、折叠）后滚动范围会变；**滚动容器自身**的尺寸变化
-        // （拖动 AI 面板、折叠侧栏、窗口缩放）会移动右边缘 —— 不观察它，细条会留在
-        // 旧位置，变成一根孤立的滚动条，直到下一次滚动才归位。
-        ro = new ResizeObserver(measure)
-        ro.observe(el)
-        const content = el.querySelector<HTMLElement>('.cm-content')
-        if (content) ro.observe(content)
+      measure()
+    }
+    const bind = () => {
+      const els = Array.from(document.querySelectorAll<HTMLElement>('.cm-scroller'))
+      if (els.length !== boundEls.length || els.some((el, i) => el !== boundEls[i])) {
+        for (const el of boundEls) {
+          el.removeEventListener('scroll', onScroll)
+          el.removeEventListener('focusin', onFocusIn)
+        }
+        ro?.disconnect()
+        ro = new ResizeObserver(() => {
+          repick()
+          measure()
+        })
+        for (const el of els) {
+          el.addEventListener('scroll', onScroll, { passive: true })
+          el.addEventListener('focusin', onFocusIn)
+          // 内容增减（打字、插图、折叠）后滚动范围会变；**滚动容器自身**的尺寸变化
+          // （拖动 AI 面板、折叠侧栏、窗口缩放）会移动右边缘 —— 不观察它，细条会留在
+          // 旧位置，变成一根孤立的滚动条，直到下一次滚动才归位。
+          ro.observe(el)
+          const content = el.querySelector<HTMLElement>('.cm-content')
+          if (content) ro.observe(content)
+        }
+        boundEls = els
       }
+      repick()
       measure()
     }
 
@@ -127,19 +192,22 @@ export default function ZenScrollIndicator({ active, suppressed = false, stickRi
       if (raf) return
       raf = requestAnimationFrame(() => {
         raf = 0
-        bind(document.querySelector<HTMLElement>('.cm-scroller'))
+        bind()
       })
     }
     sync()
     const mo = new MutationObserver(sync)
     mo.observe(document.body, { childList: true, subtree: true })
-    window.addEventListener('resize', measure)
+    window.addEventListener('resize', sync)
 
     return () => {
       mo.disconnect()
       if (raf) cancelAnimationFrame(raf)
-      boundEl?.removeEventListener('scroll', onScroll)
-      window.removeEventListener('resize', measure)
+      for (const el of boundEls) {
+        el.removeEventListener('scroll', onScroll)
+        el.removeEventListener('focusin', onFocusIn)
+      }
+      window.removeEventListener('resize', sync)
       ro?.disconnect()
       if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current)
     }
@@ -148,6 +216,7 @@ export default function ZenScrollIndicator({ active, suppressed = false, stickRi
   // 指针贴近编辑区右缘 → 显形（离开 1s 后消失）；这样"跟随鼠标动作"的感觉和原生一致
   useEffect(() => {
     const onMove = (e: PointerEvent) => {
+      pointerRef.current = { x: e.clientX, y: e.clientY }
       const el = scrollerRef.current
       if (!el) return
       const r = el.getBoundingClientRect()

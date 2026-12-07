@@ -9,6 +9,7 @@ import { tocPlugin } from './toc.ts'
 import { alertPlugin } from './alert.ts'
 import { extendCoreMarkdownIt } from '../renderers/index.ts'
 import { isKatexReady } from '../renderers/katex.ts'
+import { sanitizeUserHtml } from './htmlSanitize.ts'
 
 // ---- Core ruler：给块级元素注入 data-source-line 属性 ----
 const BLOCK_OPEN_TYPES = new Set([
@@ -352,6 +353,18 @@ export function renderMarkdown(
     ? prefix.split('\n').length - (prefix.endsWith('\n') ? 1 : 0)
     : 0
   return getMarkdownIt(pluginExtenders).render(split.body, { lineOffset })
+}
+
+/**
+ * 渲染 Markdown 并清洗内嵌的用户 HTML —— 任何要把渲染结果直接插入 DOM
+ * （dangerouslySetInnerHTML / innerHTML）的入口都必须走这里，而不是裸的
+ * renderMarkdown：`html: true` 会原样放行 `<script>` / `javascript:`。
+ */
+export function renderSanitizedMarkdown(
+  content: string,
+  pluginExtenders?: Array<(md: MarkdownIt) => void>
+): string {
+  return sanitizeUserHtml(renderMarkdown(content, pluginExtenders))
 }
 
 export default getMarkdownIt

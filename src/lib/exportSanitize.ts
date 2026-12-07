@@ -22,6 +22,33 @@ export function sanitizeExportedPreview(root: ParentNode): void {
       el.removeAttribute('data-visual-surface')
       el.removeAttribute('data-visual-empty')
     })
+  // 隐藏预览里为了不播放媒体，iframe 被换成了 about:blank（见 defuseIframesHtml）；
+  // 导出前必须把真实 src 放回去。
+  root.querySelectorAll('iframe[data-export-src]').forEach((iframe) => {
+    const src = iframe.getAttribute('data-export-src') || ''
+    if (src) iframe.setAttribute('src', src)
+    iframe.removeAttribute('data-export-src')
+  })
+}
+
+/**
+ * 把 iframe 的 src 换成 about:blank，原地址存进 data-export-src。
+ *
+ * 应用始终挂载一份隐藏的导出预览（PreviewPane）。它整篇渲染，iframe 里的
+ * 播放器会在屏幕外自动播放 —— 用户听到「关不掉的声音」。display:none 也
+ * 阻止不了 iframe 加载运行（实测），唯一可靠的办法是根本不给它真实 src。
+ * 导出时由 sanitizeExportedPreview 还原。
+ */
+export function defuseIframesHtml(html: string): string {
+  const template = document.createElement('template')
+  template.innerHTML = html
+  template.content.querySelectorAll('iframe').forEach((iframe) => {
+    const src = iframe.getAttribute('src') || ''
+    if (!src || src.startsWith('about:')) return
+    iframe.setAttribute('data-export-src', src)
+    iframe.setAttribute('src', 'about:blank')
+  })
+  return template.innerHTML
 }
 
 /** 浏览器入口：克隆一段 HTML，清洗后返回。 */

@@ -3,6 +3,8 @@ import { useSettingsStore } from '../stores/settingsStore'
 import { useEditorStore } from '../stores/editorStore'
 import { useI18n, translate, getCurrentLang } from '../i18n'
 import { renderMarkdown } from '../lib/markdownRenderer'
+import { sanitizeUserHtml } from '../lib/htmlSanitize'
+import { defuseIframesHtml } from '../lib/exportSanitize'
 import { extendMarkdownIt, getMarkdownPluginIds, postRender as pluginPostRender } from '../plugins/registry'
 import { postRenderCore } from '../renderers/index'
 import { invokeTauri } from '../lib/tauri'
@@ -27,6 +29,12 @@ interface PreviewPaneProps {
   pluginConfigs?: Record<string, Record<string, unknown>>
   onToast?: (message: string) => void
   themeRevision?: number
+  /**
+   * 隐藏导出预览用：把 iframe 换成 about:blank（导出时还原 src）。
+   * 常驻挂载的隐藏预览如果加载真实播放器，会在屏幕外自动播放 ——
+   * 用户听到关不掉的声音；display:none 并不能阻止 iframe 加载运行。
+   */
+  inertEmbeds?: boolean
 }
 
 /**
@@ -75,7 +83,7 @@ function sourceEditRange(el: Element): PreviewBlockRange | null {
     ?? parseBlockRange(el.getAttribute('data-source-line'), el.getAttribute('data-source-line-end'))
 }
 
-function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, onVisualRestore, enabledPlugins = [], pluginConfigs = {}, onToast, themeRevision = 0 }: PreviewPaneProps) {
+function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, onVisualRestore, enabledPlugins = [], pluginConfigs = {}, onToast, themeRevision = 0, inertEmbeds = false }: PreviewPaneProps) {
   const { t } = useI18n()
   const isDark = useSettingsStore((s) => s.isDark)
   const spellCheck = useSettingsStore((s) => s.spellCheck)
@@ -247,8 +255,11 @@ function PreviewPane({ content, currentTheme, onContentChange, onVisualCommit, o
   // 核心渲染器（数学公式）未就绪时跳过渲染，避免把公式先渲染成源码。
   const renderedHtml = useMemo(() => {
     if (!pluginsReady) return ''
-    return renderMarkdown(debouncedContent, pluginExtenders)
-  }, [debouncedContent, pluginExtenders, pluginsReady])
+    // Markdown 允许原始 HTML；插 DOM 前统一清洗，避免 iframe/on* 执行脚本。
+    const safe = sanitizeUserHtml(renderMarkdown(debouncedContent, pluginExtenders))
+    // 隐藏导出预览不加载真实播放器（见 inertEmbeds 注释），导出时还原 src。
+    return inertEmbeds ? defuseIframesHtml(safe) : safe
+  }, [debouncedContent, pluginExtenders, pluginsReady, inertEmbeds])
   const containerRef = useRef<HTMLDivElement>(null)
 
   const currentSnapshot = (): VisualSnapshot => ({

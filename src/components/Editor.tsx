@@ -2168,6 +2168,7 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
             enabledPlugins={enabledPlugins}
             pluginConfigs={pluginConfigs}
             themeRevision={themeRevision}
+            inertEmbeds
           />
         </div>
 

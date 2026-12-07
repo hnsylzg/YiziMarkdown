@@ -14,7 +14,7 @@ import { X, Loader2, ChevronRight, FolderOpen, Palette, FileText, Keyboard, Sett
 import { useUpdateStore } from '../stores/updateStore'
 import type { UpdateBlocker } from '../lib/updateClient'
 import { isManualUpdateChannel } from '../lib/updateClient'
-import { renderMarkdown } from '../lib/markdownRenderer'
+import { renderSanitizedMarkdown } from '../lib/markdownRenderer'
 import { onEditorStorageWarning, getLastEditorStorageWarning } from '../lib/editorStorage'
 import { progressRatio, formatBytes } from '../lib/update'
 import { SHORTCUT_ACTIONS, getKeybindingsMap, saveKeybindings, getDefaultMap, formatKey, findConflict, getActionLabel } from '../lib/keybindings'
@@ -2508,7 +2508,8 @@ function UpdateCard() {
 
   const busy = status === 'checking' || status === 'downloading'
   const ratio = progressRatio(downloaded, total)
-  const notesHtml = useMemo(() => (update?.notes ? renderMarkdown(update.notes) : ''), [update?.notes])
+  // 更新日志来自远端清单，渲染结果直接 innerHTML：必须走清洗版
+  const notesHtml = useMemo(() => (update?.notes ? renderSanitizedMarkdown(update.notes) : ''), [update?.notes])
   // macOS / 便携版 / Linux：查得到、装不了 —— 卡片改成「打开下载页」，不画「立即更新」
   const manualChannel = isManualUpdateChannel(blocker)
 

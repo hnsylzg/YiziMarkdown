@@ -7,7 +7,7 @@
  */
 import { useMemo, useState } from 'react'
 import { Code, Eye } from 'lucide-react'
-import { renderMarkdown } from '../lib/markdownRenderer'
+import { renderSanitizedMarkdown } from '../lib/markdownRenderer'
 import { useI18n } from '../i18n'
 import { useSettingsStore } from '../stores/settingsStore'
 
@@ -35,7 +35,9 @@ export default function MarkdownEditPreview({
   const [mode, setMode] = useState<'edit' | 'preview'>(readOnly ? 'preview' : 'edit')
 
   const html = useMemo(
-    () => (readOnly || mode === 'preview' ? renderMarkdown(value) : ''),
+    // 用户可编辑的模板 / Skill 内容，渲染结果直接 innerHTML：必须走清洗版，
+    // 否则导入的片段里 `<script>` / `javascript:` 会直接执行。
+    () => (readOnly || mode === 'preview' ? renderSanitizedMarkdown(value) : ''),
     [readOnly, mode, value],
   )
 

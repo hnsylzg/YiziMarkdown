@@ -20,7 +20,11 @@ import {
   WidgetType,
 } from '@codemirror/view'
 import { tags as t } from '@lezer/highlight'
-import { liveBlocksBundle } from './cm-live-blocks'
+import { isQuotedInlineHtmlBlock, liveBlocksBundle } from './cm-live-blocks'
+import { createIframeSlot, iframeOverlayPlugin } from './iframeOverlay.ts'
+import { liveFullRender } from './liveFullRender.ts'
+import { syntaxTreeAdvanced } from './liveParseSync.ts'
+import { blockEditPad } from './cm-live-edit-pad.ts'
 import { frontMatterField } from './cm-frontmatter'
 import { propertiesPanel } from './cm-properties'
 import { liveAnimThemeEntries } from './liveAnimKeyframes.ts'
@@ -30,14 +34,18 @@ import { invokeTauri } from './tauri.ts'
 import {
   analyzeFootnotes,
   decodeHtmlEntity,
+  extendHtmlContainerBlock,
   inSpans,
   inlineCodeSpans,
+  inlineIframeSpan,
+  isEmbeddableIframeSrc,
   isStandaloneImageLine,
   parseHtmlTag,
   parseImageMarkdown,
   parseReferenceDefinition,
   parseReferenceImage,
   planListLine,
+  TOC_LINE_RE,
   sanitizeInlineStyle,
   VOID_HTML_TAGS,
   type ReferenceDefinition,
@@ -224,7 +232,7 @@ const fnBodyLine = lineClass('cm-md-fn-body')
 const HTML_INLINE_TAGS = new Set([
   'sup', 'sub', 'u', 'mark', 'kbd', 'small', 'del', 'ins', 'b', 'strong',
   'i', 'em', 's', 'strike', 'cite', 'q', 'abbr', 'dfn', 'var', 'samp',
-  'code', 'tt', 'big', 'label', 'span', 'font', 'br', 'img', 'a',
+  'code', 'tt', 'big', 'label', 'span', 'font', 'br', 'img', 'a', 'center',
 ])
 
 /** 语义标签 → CSS 类（span/font 走行内 style，不额外上类） */
@@ -255,6 +263,7 @@ const HTML_TAG_CLASS: Record<string, string> = {
   a: 'cm-md-link',
   span: 'cm-md-html-span',
   font: 'cm-md-html-span',
+  center: 'cm-md-html-center',
 }
 
 const HTML_TAG_TOKEN_RE = /<\/?[a-zA-Z][a-zA-Z0-9:-]*(?:"[^"]*"|'[^']*'|[^>"'])*>/g
@@ -379,6 +388,39 @@ class BrWidget extends WidgetType {
   ignoreEvent() { return true }
 }
 
+/**
+ * 行内 iframe（如 B 站播放器）：文字中间的 `<iframe …></iframe>` 直接嵌入。
+ * 只渲染占位槽，iframe 本体由 iframeOverlay 常驻渲染 —— widget 被视口回收时
+ * 播放器不会被销毁重载（见 iframeOverlay.ts）。
+ */
+class InlineIframeWidget extends WidgetType {
+  constructor(
+    private readonly src: string,
+    private readonly width: string,
+    private readonly height: string,
+    private readonly pos: number,
+  ) { super() }
+
+  eq(other: InlineIframeWidget) {
+    return other.src === this.src && other.width === this.width &&
+      other.height === this.height && other.pos === this.pos
+  }
+
+  toDOM(): HTMLElement {
+    // 宽度取声明 width（默认 480）；高度用声明 height（没有时按宽度 16:9）。
+    const h = parseInt(this.height, 10)
+    const w = parseInt(this.width, 10)
+    const height = h > 0 ? h : Math.round((w > 0 ? w : 480) * 9 / 16)
+    const wrap = document.createElement('span')
+    wrap.className = 'cm-md-inline-iframe'
+    wrap.appendChild(createIframeSlot({
+      kind: 'inline', src: this.src, pos: this.pos, width: this.width, height,
+    }))
+    return wrap
+  }
+  ignoreEvent() { return true }
+}
+
 /** 行内图片：文字中间 `![alt](src)` 渲染为小图，光标进入该行后恢复源码 */
 class InlineImageWidget extends WidgetType {
   constructor(
@@ -484,7 +526,8 @@ function buildDecorations(view: EditorView): DecorationSet {
   const seenListLines = new Set<number>()
 
   const doc = view.state.doc
-  const allLines = doc.toString().split('\n')
+  const docText = doc.toString()
+  const allLines = docText.split('\n')
 
   /**
    * 光标 / 选区是否覆盖到某一行。
@@ -542,8 +585,31 @@ function buildDecorations(view: EditorView): DecorationSet {
   // 代码块行（围栏 + 缩进）：行内实体/HTML/脚注扫描必须跳过，否则会把代码内容也渲染掉。
   // 脚注续行在 lezer 里是 CodeBlock，但语义上不是代码，排除掉。
   const codeLines = new Set<number>()
+  // 表格首行 / HTML 块首行：widget 自带内边距，空行段距在这里要让位。
+  const tableStartLines = new Set<number>()
+  const htmlBlockStartLines = new Set<number>()
+  // 点开 HTML 块编辑时，源码行同样需要内边距（见 cm-live-edit-pad.ts）。
+  const htmlEditBlocks: Array<{ sL: number; eL: number }> = []
+  let htmlConsumedTo = -1
   tree.iterate({
     enter(node) {
+      if (node.name === 'Table') {
+        tableStartLines.add(doc.lineAt(node.from).number)
+        return
+      }
+      if (node.name === 'HTMLBlock') {
+        if (node.from < htmlConsumedTo) return
+        if (isQuotedInlineHtmlBlock(view.state, node)) return
+        const sL = doc.lineAt(node.from).number
+        // 与 cm-live-blocks 的 raw HTML widget 保持一致：跨空行的容器按
+        // 闭合标签补齐，编辑态的内边距也要覆盖整段。
+        const end = extendHtmlContainerBlock(docText, node.from, node.to)
+        htmlConsumedTo = end
+        const eL = doc.lineAt(Math.min(end, doc.length)).number
+        htmlBlockStartLines.add(sL)
+        htmlEditBlocks.push({ sL, eL })
+        return
+      }
       if (node.name !== 'FencedCode' && node.name !== 'CodeBlock') return
       const sL = doc.lineAt(node.from).number
       const eL = doc.lineAt(Math.min(node.to, doc.length)).number
@@ -552,6 +618,30 @@ function buildDecorations(view: EditorView): DecorationSet {
       }
     },
   })
+
+  // HTML 块的源码行：渲染态 widget 自带内边距，光标进入后源码不能贴边。
+  // 行装饰在 widget 显示时不可见，展开编辑时才生效。
+  for (const { sL, eL } of htmlEditBlocks) {
+    for (let ln = sL; ln <= eL; ln++) {
+      const lineFrom = doc.line(ln).from
+      ranges.push(...blockEditPad(lineFrom, ln === sL, ln === eL))
+    }
+  }
+
+  /**
+   * 下一行是否由块级 widget 渲染。这些 widget 自己带上下内边距，
+   * 空行段距再叠加就会在组件上方多出一截（表格就是典型）。
+   */
+  const isBlockWidgetStart = (ln: number): boolean => {
+    if (codeLines.has(ln) || tableStartLines.has(ln) || htmlBlockStartLines.has(ln)) return true
+    if (footnoteAnalysis.definitionLines.has(ln - 1)) return true
+    const text = doc.line(ln).text
+    if (parseImageMarkdown(text)) return true
+    if (/^(?:\s*(?:[-*+]|\d+\.\s))?\s*\$\$/.test(text)) return true
+    if (TOC_LINE_RE.test(text)) return true
+    const def = parseReferenceDefinition(text)
+    return !!(def && def.dest)
+  }
 
   // 标记光标所在行，用于CSS过渡动画
   const caretLineClass = Decoration.line({ class: 'cm-md-caret-line' })
@@ -628,17 +718,17 @@ function buildDecorations(view: EditorView): DecorationSet {
         // 代码块自带 1em 透明上下边框，空行段距在这里让位，避免上下间距翻倍。
         let nextNonBlankLn = ln + 1
         while (nextNonBlankLn <= doc.lines && doc.line(nextNonBlankLn).text.trim() === '') nextNonBlankLn++
-        const nextIsCode = nextNonBlankLn <= doc.lines && codeLines.has(nextNonBlankLn)
+        const nextIsWidget = nextNonBlankLn <= doc.lines && isBlockWidgetStart(nextNonBlankLn)
         const prevLine = doc.lineAt(prevNonBlankFrom)
         const prevIsCode = codeLines.has(prevLine.number)
         if (isQuoteLineText(prevLine.text)) {
           // 引用块结束：段距挂到下一行顶部，引用竖条在本行正常收尾。
-          // 下一块是代码时由代码自己的透明上边框提供间距，避免叠加。
+          // 下一块是带内边距的 widget 时由它自己提供间距，避免叠加。
           seenGapLines.add(prevNonBlankFrom)
-          if (!nextIsCode && nextNonBlankLn <= doc.lines) {
+          if (!nextIsWidget && nextNonBlankLn <= doc.lines) {
             ranges.push(gapTopClass.range(doc.line(nextNonBlankLn).from))
           }
-        } else if (!nextIsCode && !prevIsCode) {
+        } else if (!nextIsWidget && !prevIsCode) {
           seenGapLines.add(prevNonBlankFrom)
           ranges.push(blockGapClass.range(prevNonBlankFrom))
         }
@@ -901,7 +991,12 @@ function buildDecorations(view: EditorView): DecorationSet {
           for (let ln = sL; ln <= eL; ln++) {
             if (footnoteAnalysis.continuationLines.has(ln - 1)) continue
             const lo = view.state.doc.line(ln)
-            if (!seenFencedLines.has(lo.from)) { seenFencedLines.add(lo.from); ranges.push(fencedLine.range(lo.from)) }
+            if (!seenFencedLines.has(lo.from)) {
+              seenFencedLines.add(lo.from)
+              ranges.push(fencedLine.range(lo.from))
+              // 渲染态由代码块 widget 提供内边距；展开源码后由行装饰补上。
+              ranges.push(...blockEditPad(lo.from, ln === sL, ln === eL))
+            }
           }
           return
         }
@@ -967,6 +1062,32 @@ function buildDecorations(view: EditorView): DecorationSet {
         const parsed = parseHtmlTag(hm[0])
         if (!parsed) continue
         const tag = parsed.name
+
+        // 行内 iframe（例如文字中间的 B 站播放器）：把整个
+        // `<iframe …></iframe>`（或自闭合 `<iframe … />`）替换成一个 widget，
+        // 前后文字保持原样。范围计算在 liveSyntax.inlineIframeSpan（有测试）。
+        if (tag === 'iframe' && !parsed.closing) {
+          const span = inlineIframeSpan(text, hm.index, hm.index + hm[0].length, parsed.selfClosing)
+          if (span) {
+            const openStart = line.from + span.start
+            const spanEnd = line.from + span.end
+            const src = (parsed.attrs.src || '').trim()
+            if (isEmbeddableIframeSrc(src)) {
+              ranges.push(Decoration.replace({
+                widget: new InlineIframeWidget(src, parsed.attrs.width || '', parsed.attrs.height || '', openStart),
+              }).range(openStart, spanEnd))
+            } else {
+              // 和 HTML block / 预览的清洗策略一致：不可嵌入的 src 不渲染。
+              ranges.push(hideDeco.range(openStart, spanEnd))
+            }
+            if (span.end > hm.index + hm[0].length) {
+              htmlTagRanges.push([hm.index, span.end])
+            }
+            HTML_TAG_TOKEN_RE.lastIndex = span.end
+          }
+          continue
+        }
+
         if (!HTML_INLINE_TAGS.has(tag)) continue
         const startAbs = line.from + hm.index
         const endAbs = startAbs + hm[0].length
@@ -1046,7 +1167,17 @@ const liveRenderPlugin = ViewPlugin.fromClass(
         if (u.docChanged) this.decorations = this.decorations.map(u.changes)
         return
       }
-      if (u.docChanged || u.viewportChanged || u.selectionSet) {
+      // 语法解析是后台分片进行的：解析推进后 CM 会派发只带
+      // Language.setState effect（或 forceParsing 的空事务）的事务，
+      // 它不满足 docChanged / viewportChanged / selectionSet。
+      // 整篇渲染下滚动不产生 viewportChanged，若不在这里重建，
+      // 后半篇装饰会一直缺失，直到用户点一下（selectionSet）。
+      if (
+        u.docChanged ||
+        u.viewportChanged ||
+        u.selectionSet ||
+        u.transactions.some(syntaxTreeAdvanced)
+      ) {
         this.decorations = buildDecorations(u.view)
       }
     }
@@ -1174,6 +1305,19 @@ export const liveEditTheme = EditorView.theme({
     backgroundColor: 'var(--code-block-bg)',
     fontFamily: 'var(--font-mono)',
   },
+  // 点开编辑后露出的源码：补上与渲染态一致的内边距（见 cm-live-edit-pad.ts）。
+  // 双写 `.cm-line` 压过编辑主题的 `.cm-line` padding；引用里的源码要在
+  // 引用缩进之上再让出 1em，所以按深度补 calc()。
+  '.cm-line.cm-md-block-edit': {
+    paddingLeft: '1em',
+    paddingRight: '1em',
+  },
+  '.cm-line.cm-md-block-edit.cm-md-quote-line-pad-1': { paddingLeft: 'calc(15px + 1em)' },
+  '.cm-line.cm-md-block-edit.cm-md-quote-line-pad-2': { paddingLeft: 'calc(33px + 1em)' },
+  '.cm-line.cm-md-block-edit.cm-md-quote-line-pad-3': { paddingLeft: 'calc(51px + 1em)' },
+  '.cm-line.cm-md-block-edit.cm-md-quote-line-pad-4': { paddingLeft: 'calc(69px + 1em)' },
+  '.cm-line.cm-md-block-edit-first': { paddingTop: '0.8em' },
+  '.cm-line.cm-md-block-edit-last': { paddingBottom: '0.8em' },
   // ====== 空行折叠（见 buildDecorations 里的「空行折叠」注释） ======
   // 空行本身 0 高、不可见、不可点；段落间距由前一个非空块的
   // .cm-md-block-gap（0.75em 透明下边框）提供。
@@ -1258,6 +1402,8 @@ export const liveEditTheme = EditorView.theme({
   '.cm-md-html-mono': { fontFamily: 'var(--font-mono)', fontSize: '0.9em' },
   '.cm-md-html-big': { fontSize: '1.15em' },
   '.cm-md-html-span': {},
+  // <center> 在 Markdown 引用里是行内 HTML；用整行宽度的居中盒复刻浏览器 <center>。
+  '.cm-md-html-center': { display: 'inline-block', width: '100%', textAlign: 'center' },
   '.cm-md-html-q::before': { content: '"\\201C"' },
   '.cm-md-html-q::after': { content: '"\\201D"' },
   // 行内注释 / 演示指令折叠成的 chip
@@ -1285,6 +1431,26 @@ export const liveEditTheme = EditorView.theme({
     color: 'var(--editor-accent)',
     fontSize: '0.85em',
     fontStyle: 'italic',
+  },
+  // 行内 iframe：和应用其它 iframe 一样按 16:9 显示，宽度取源码 width，
+  // max-width 保证窄窗口不横向溢出。这里只放占位槽；iframe 本体在
+  // .cm-md-iframe-layer 覆盖层里（见 iframeOverlay.ts）。
+  '.cm-md-inline-iframe': {
+    display: 'inline-block',
+    verticalAlign: 'middle',
+    maxWidth: '100%',
+    margin: '0 0.15em',
+  },
+  // 高度由 widget 按声明尺寸写入（见 InlineIframeWidget），与窗口宽度无关；
+  // 与 IframeHeightHint 的估计同源，避免滚动时高度图跳动。
+  '.cm-md-iframe-slot--inline': {
+    display: 'inline-block',
+    width: '480px',
+    maxWidth: '100%',
+    border: '0',
+    borderRadius: '6px',
+    background: '#000',
+    verticalAlign: 'middle',
   },
   // 标记过渡动画：默认隐藏（caret不在行上时）
   // ⚠️ 只允许**不影响布局**的过渡（opacity）。`max-width` 过渡会让标记宽度在
@@ -1378,6 +1544,8 @@ export function liveEditExtension() {
   return [
     syntaxHighlighting(liveEditHighlightStyle),
     liveRenderPlugin,
+    liveFullRender,
+    iframeOverlayPlugin,
     blankCaretGuard,
     liveEditTheme,
     liveBlocksBundle(),

@@ -20,6 +20,10 @@ import { getMarkdownIt } from './markdownRenderer.ts'
 import { useSettingsStore } from '../stores/settingsStore.ts'
 import { renderMermaidInto } from '../renderers/mermaid.ts'
 import { fitLiveMarkmapHeight, renderMarkmapInto } from '../renderers/markmap.ts'
+import { sanitizeUserHtml } from './htmlSanitize.ts'
+import { createIframeSlot } from './iframeOverlay.ts'
+import { blockEditPad } from './cm-live-edit-pad.ts'
+import { createContentCache, type ContentCache } from './contentCache.ts'
 import { renderKatexToString } from '../renderers/katex.ts'
 import { readThemePalette } from './themePalette.ts'
 import {
@@ -27,10 +31,12 @@ import {
   addTableRow,
   analyzeFootnotes,
   collectHeadings,
+  extendHtmlContainerBlock,
   deleteTableColumns,
   deleteTableRows,
   insertTableColumn,
   insertTableRow,
+  isEmbeddableIframeSrc,
   moveTableColumn,
   moveTableRow,
   parseImageMarkdown,
@@ -41,6 +47,7 @@ import {
   sortTableRows,
   splitInlineMath,
   TOC_LINE_RE,
+  type FootnoteAnalysis,
   type TableAlign,
   type TocHeading,
 } from './liveSyntax.ts'
@@ -62,8 +69,9 @@ import {
 import { inlinePairOf, toggleWrap } from './inlineWrap.ts'
 import hljs from './highlightCore.ts'
 import { StateField, StateEffect } from '@codemirror/state'
-import type { EditorState } from '@codemirror/state'
+import type { EditorState, Text as CMText } from '@codemirror/state'
 import type { Range } from '@codemirror/state'
+import { syntaxTreeAdvanced } from './liveParseSync.ts'
 import {
   Decoration,
   EditorView,
@@ -104,6 +112,40 @@ interface TableData {
 }
 
 /* ------------------------------------------------------------------ */
+/*  Height estimation helpers (fed to CodeMirror's height map)        */
+/* ------------------------------------------------------------------ */
+
+// HTML 块的 markdown-it 二次渲染结果按内容缓存（LRU）。
+// 渲染器实例可能因 KaTeX 就绪而重建，所以缓存挂在实例上（WeakMap），
+// 换实例自然换缓存，不会拿到旧实例的渲染结果。
+const htmlRenderCaches = new WeakMap<object, ContentCache<string>>()
+function renderExtendedHtml(html: string): string {
+  const md = getMarkdownIt()
+  let cache = htmlRenderCaches.get(md)
+  if (!cache) {
+    cache = createContentCache<string>(40)
+    htmlRenderCaches.set(md, cache)
+  }
+  return cache.get(html, () => md.render(html))
+}
+
+// 清洗结果同样按内容缓存。
+const sanitizedHtmlCache = createContentCache<string>(60)
+function sanitizeCached(html: string): string {
+  return sanitizedHtmlCache.get(html, () => sanitizeUserHtml(html))
+}
+
+// 渲染结果缓存：文档编辑会让下方 widget 重建 DOM（widget 身份含文档位置）。
+// 异步重渲染（Mermaid 300ms 防抖 / KaTeX / 代码高亮 / 本地图片 IPC）在编辑时
+// 会让用户看到组件重新加载；缓存结果后重建时直接同步复用。
+const mermaidHtmlCache = createContentCache<string>(30)
+const markmapHtmlCache = createContentCache<{ html: string; height: string }>(20)
+const katexHtmlCache = createContentCache<string>(40)
+const inlineRichHtmlCache = createContentCache<string>(40)
+const codeHtmlCache = createContentCache<string>(60)
+const localImageDataCache = createContentCache<string>(80)
+
+/* ------------------------------------------------------------------ */
 /*  Mermaid Widget (live mode SVG rendering)                          */
 /* ------------------------------------------------------------------ */
 
@@ -114,6 +156,28 @@ interface TableData {
  * 于是注释块 / 引用定义 / 公式块在实时模式下“点不进去”，只能靠键盘挪光标。
  * 注意：按钮、链接、表格单元格要保持自己的交互，不抢事件。
  */
+/**
+ * HTMLBlock 位于引用里、且首行本身就是一个完整的 HTML 元素（如
+ * `> <center>文字</center>`）：Lezer 会把后面的 `>` 行也吞进 HTMLBlock。
+ * 这种内容在预览里是引用内的行内 HTML，不能整块替换成 widget，否则后面的
+ * 引用内容会变成原始 `>` 文本并跑出引用。
+ */
+export function isQuotedInlineHtmlBlock(
+  state: EditorState,
+  node: { from: number; node?: any },
+): boolean {
+  let parent = node.node?.parent
+  let inQuote = false
+  while (parent) {
+    if (parent.name === 'Blockquote') { inQuote = true; break }
+    parent = parent.parent
+  }
+  if (!inQuote) return false
+  const line = state.doc.lineAt(node.from)
+  const first = state.doc.sliceString(node.from, line.to).trim()
+  return /^<([a-zA-Z][a-zA-Z0-9:-]*)(?:\s[^<>]*)?>[\s\S]*<\/\1>$/.test(first)
+}
+
 function revealSourceOnClick(el: HTMLElement, view: EditorView, pos: number, capture = false): void {
   el.addEventListener('mousedown', (e) => {
     const target = e.target as Element | null
@@ -121,8 +185,32 @@ function revealSourceOnClick(el: HTMLElement, view: EditorView, pos: number, cap
     e.preventDefault()
     e.stopPropagation()
     const anchor = Math.max(0, Math.min(pos, view.state.doc.length))
-    view.dispatch({ selection: { anchor }, scrollIntoView: true })
+    const clickX = e.clientX
+    const clickY = e.clientY
+
+    // 先找出这个 widget 覆盖的源码范围。块级 widget 可能比视口还高，
+    // 点击中部时不能把光标硬放到块首再 scrollIntoView —— 那会把块整体
+    // 滚到视口顶部（用户看到的是“点开后不在原地”）。先原地展开，
+    // 下一帧再按点击位置把光标映射到源码里，整个过程中不滚动视口。
+    let srcTo = anchor
+    const decos = view.state.field(blockDecorField, false)
+    decos?.between(anchor, Math.min(anchor + 1, view.state.doc.length), (from, to, value) => {
+      if (from <= anchor && to >= anchor && value.spec?.block && to > srcTo) srcTo = to
+    })
+
+    view.dispatch({ selection: { anchor } })
     view.focus()
+    if (srcTo <= anchor) return
+
+    requestAnimationFrame(() => {
+      // 视图已销毁，或用户在这一帧内又挪了光标：不要覆盖用户操作。
+      if (!view.dom.isConnected || view.state.selection.main.head !== anchor) return
+      const at = view.posAtCoords({ x: clickX, y: clickY })
+      // 块收缩后点击位置可能落到后面的正文上；越界就保持块首光标，
+      // 不为此再滚动一次。
+      if (at == null || at < anchor || at > srcTo) return
+      if (at !== view.state.selection.main.head) view.dispatch({ selection: { anchor: at } })
+    })
   }, capture)
 }
 
@@ -141,11 +229,23 @@ class MermaidWidget extends WidgetType {
     return other._code === this._code && other.pos === this.pos && other.themeKey === this.themeKey
   }
   private _timer: ReturnType<typeof setTimeout> | null = null
+  private _view: EditorView | null = null
+  private get htmlCacheKey(): string {
+    // 主题色烘进 SVG，缓存 key 必须带主题版本
+    return `${this.themeKey}\n${this._code}`
+  }
   toDOM(view: EditorView): HTMLElement {
+    this._view = view
     const wrap = document.createElement('div')
     wrap.className = 'cm-live-block cm-live-block--mermaid'
     wrap.textContent = this._code
     revealSourceOnClick(wrap, view, this.pos)
+    // 渲染过的图表直接同步复用：滚出视口再滚回来时不会「重新加载」
+    const cached = mermaidHtmlCache.peek(this.htmlCacheKey)
+    if (cached) {
+      wrap.innerHTML = cached
+      return wrap
+    }
     // 防抖渲染 mermaid（300ms内不重复触发）
     if (this._timer) clearTimeout(this._timer)
     this._timer = setTimeout(() => this.renderMermaid(wrap), 300)
@@ -155,10 +255,13 @@ class MermaidWidget extends WidgetType {
     try {
       // 主题从编辑器当前容器读取；renderMermaidInto 内部串行 initialize + render。
       await renderMermaidInto(el, this._code, readThemePalette(el))
+      mermaidHtmlCache.set(this.htmlCacheKey, el.innerHTML)
     } catch {
       el.textContent = this._code
       el.className += ' cm-live-block--mermaid-error'
     }
+    // 渲染在测量之后完成并改变高度：通知 CM 重新测量。
+    this._view?.requestMeasure()
   }
   ignoreEvent(): boolean { return true }
 }
@@ -177,9 +280,17 @@ class MarkmapWidget extends WidgetType {
   eq(other: MarkmapWidget): boolean {
     return other._code === this._code && other.pos === this.pos && other.themeKey === this.themeKey
   }
+  // Markmap 渲染较重（布局 + 高度拟合），且 zoom 关闭、无交互状态；
+  // 按「主题 + 宽度档位 + 源码」缓存渲染结果，重建时直接复用。
+  private get htmlCacheKey(): string {
+    const width = this._view?.contentDOM.clientWidth ?? 0
+    return `${this.themeKey}\n${Math.round(width / 50)}\n${this._code}`
+  }
   private _timer: ReturnType<typeof setTimeout> | null = null
   private _resize: ResizeObserver | null = null
+  private _view: EditorView | null = null
   toDOM(view: EditorView): HTMLElement {
+    this._view = view
     const wrap = document.createElement('div')
     wrap.className = 'cm-live-block cm-live-block--markmap'
     const frame = document.createElement('div')
@@ -188,6 +299,12 @@ class MarkmapWidget extends WidgetType {
     // 与 Mermaid 一致：点击整块进入源码编辑。用捕获阶段，
     // 否则 Markmap 节点自己的 mousedown 会 stopPropagation，点节点没反应。
     revealSourceOnClick(wrap, view, this.pos, true)
+    const cached = markmapHtmlCache.peek(this.htmlCacheKey)
+    if (cached) {
+      frame.innerHTML = cached.html
+      frame.style.height = cached.height
+      return wrap
+    }
     if (this._timer) clearTimeout(this._timer)
     this._timer = setTimeout(() => this.render(frame), 300)
     return wrap
@@ -195,6 +312,8 @@ class MarkmapWidget extends WidgetType {
   private async render(frame: HTMLElement): Promise<void> {
     try {
       const mm = await renderMarkmapInto(frame, this._code, readThemePalette(frame))
+      markmapHtmlCache.set(this.htmlCacheKey, { html: frame.innerHTML, height: frame.style.height })
+      this._view?.requestMeasure()
       const svg = frame.querySelector<SVGSVGElement>('svg.markmap')
       if (!svg || typeof ResizeObserver === 'undefined') return
       // 分栏拖动 / 开关侧栏改变宽度后，重新按固定比例 1 排一次并重算高度。
@@ -205,12 +324,17 @@ class MarkmapWidget extends WidgetType {
         const w = Math.max(1, Math.round(frame.clientWidth))
         if (w === lastWidth) return
         lastWidth = w
-        requestAnimationFrame(() => { void fitLiveMarkmapHeight(frame, svg, mm).catch(() => {}) })
+        requestAnimationFrame(() => {
+          void fitLiveMarkmapHeight(frame, svg, mm)
+            .catch(() => {})
+            .finally(() => this._view?.requestMeasure())
+        })
       })
       this._resize.observe(frame)
     } catch {
       frame.textContent = this._code
       frame.className += ' cm-live-block--markmap-error'
+      this._view?.requestMeasure()
     }
   }
   destroy(): void {
@@ -232,20 +356,27 @@ class KatexBlockWidget extends WidgetType {
     this._tex = tex
   }
   eq(other: KatexBlockWidget): boolean { return other._tex === this._tex && other.pos === this.pos }
+  private _view: EditorView | null = null
   toDOM(view: EditorView): HTMLElement {
+    this._view = view
     const wrap = document.createElement('div')
     wrap.className = 'cm-live-block cm-live-block--katex'
     revealSourceOnClick(wrap, view, this.pos)
-    this.renderKatex(wrap)
+    const cached = katexHtmlCache.peek(this._tex)
+    if (cached) wrap.innerHTML = cached
+    else this.renderKatex(wrap)
     return wrap
   }
   private async renderKatex(el: HTMLElement): Promise<void> {
     try {
-      el.innerHTML = await renderKatexToString(this._tex, true)
+      const html = await renderKatexToString(this._tex, true)
+      katexHtmlCache.set(this._tex, html)
+      el.innerHTML = html
     } catch {
       el.textContent = this._tex
       el.className += ' cm-live-block--katex-error'
     }
+    this._view?.requestMeasure()
   }
   ignoreEvent(): boolean { return true }
 }
@@ -257,7 +388,9 @@ class KatexBlockWidget extends WidgetType {
 class KatexPreviewWidget extends WidgetType {
   constructor(private readonly tex: string) { super() }
   eq(other: KatexPreviewWidget): boolean { return other.tex === this.tex }
-  toDOM(): HTMLElement {
+  private _view: EditorView | null = null
+  toDOM(view: EditorView): HTMLElement {
+    this._view = view
     const wrap = document.createElement('div')
     wrap.className = 'cm-live-block cm-live-block--katex-preview'
     this.renderKatex(wrap)
@@ -270,6 +403,7 @@ class KatexPreviewWidget extends WidgetType {
       el.textContent = this.tex
       el.className += ' cm-live-block--katex-error'
     }
+    this._view?.requestMeasure()
   }
   ignoreEvent(): boolean { return true }
 }
@@ -330,19 +464,26 @@ class KatexInlineLineWidget extends WidgetType {
     this._lineText = lineText
   }
   eq(other: KatexInlineLineWidget): boolean { return other._lineText === this._lineText && other.pos === this.pos }
+  private _view: EditorView | null = null
   toDOM(view: EditorView): HTMLElement {
+    this._view = view
     const wrap = document.createElement('div')
     wrap.className = 'cm-live-block cm-live-block--katex-inline-line'
     revealSourceOnClick(wrap, view, this.pos)
-    this.renderLine(wrap)
+    const cached = inlineRichHtmlCache.peek(this._lineText)
+    if (cached) wrap.innerHTML = cached
+    else this.renderLine(wrap)
     return wrap
   }
   private async renderLine(el: HTMLElement): Promise<void> {
     try {
-      el.innerHTML = await renderInlineRich(this._lineText)
+      const html = await renderInlineRich(this._lineText)
+      inlineRichHtmlCache.set(this._lineText, html)
+      el.innerHTML = html
     } catch (e) {
       el.textContent = this._lineText
     }
+    this._view?.requestMeasure()
   }
   ignoreEvent(): boolean { return true }
 }
@@ -358,7 +499,7 @@ class ImageWidget extends WidgetType {
     private readonly title = '',
   ) { super() }
   eq(other: ImageWidget): boolean { return other.src === this.src && other.alt === this.alt && other.title === this.title }
-  toDOM(): HTMLElement {
+  toDOM(view: EditorView): HTMLElement {
     const wrap = document.createElement('div')
     wrap.className = 'cm-live-block cm-live-block--image'
     const img = document.createElement('img')
@@ -366,9 +507,12 @@ class ImageWidget extends WidgetType {
     if (this.title) img.title = this.title
     img.loading = 'lazy'
     img.draggable = false
+    // 图片加载完成（或失败换成占位文字）后高度才确定：通知 CM 重新测量。
+    img.addEventListener('load', () => view.requestMeasure(), { once: true })
     const fail = () => {
       wrap.classList.add('cm-live-block--broken')
       wrap.textContent = '[image: ' + (this.alt || this.src) + ']'
+      view.requestMeasure()
     }
     img.onerror = fail
     wrap.appendChild(img)
@@ -386,10 +530,25 @@ class ImageWidget extends WidgetType {
         const sep = Math.max(tab.filePath.lastIndexOf('\\'), tab.filePath.lastIndexOf('/'))
         baseDir = sep > 0 ? tab.filePath.substring(0, sep) : null
       }
-      resolveLocalImageSrc(this.src, baseDir)
-        .then((resolved) => resolved ? invokeTauri<string>('read_image_base64', { path: resolved }) : null)
-        .then((dataUrl) => { if (dataUrl) img.src = dataUrl; else fail() })
-        .catch(fail)
+      // 本地图片转 dataURL 走 Tauri IPC，较慢；按「目录 + 路径」缓存，
+      // 滚出视口再滚回来直接复用（不再 IPC / 不再闪烁）。
+      const cacheKey = `${baseDir ?? ''}\n${this.src}`
+      const cachedUrl = localImageDataCache.peek(cacheKey)
+      if (cachedUrl) {
+        img.src = cachedUrl
+      } else {
+        resolveLocalImageSrc(this.src, baseDir)
+          .then((resolved) => resolved ? invokeTauri<string>('read_image_base64', { path: resolved }) : null)
+          .then((dataUrl) => {
+            if (dataUrl) {
+              localImageDataCache.set(cacheKey, dataUrl)
+              img.src = dataUrl
+            } else {
+              fail()
+            }
+          })
+          .catch(fail)
+      }
     }
     return wrap
   }
@@ -401,12 +560,84 @@ class ImageWidget extends WidgetType {
 /* ------------------------------------------------------------------ */
 
 class HtmlBlockWidget extends WidgetType {
-  constructor(private readonly html: string, private readonly pos: number) { super() }
-  eq(other: HtmlBlockWidget): boolean { return other.html === this.html && other.pos === this.pos }
+  constructor(
+    private readonly html: string,
+    private readonly pos: number,
+    /** 当前主题名：和预览一致，HTML 内容走 .editor-content.theme-X 的排版 */
+    private readonly themeName: string,
+    /** 是否跨空行补齐过容器：补齐后中间的空行段落需要按 Markdown 渲染才能和预览一致 */
+    private readonly extended: boolean,
+  ) { super() }
+
+  eq(other: HtmlBlockWidget): boolean {
+    return other.html === this.html && other.pos === this.pos &&
+      other.themeName === this.themeName && other.extended === this.extended
+  }
+
+
   toDOM(view: EditorView): HTMLElement {
     const wrap = document.createElement('div')
     wrap.className = 'cm-live-block cm-live-block--html'
-    wrap.innerHTML = this.html
+    // 原始 HTML 必须清洗后再插 DOM：iframe 的 javascript:/srcdoc 会直接执行脚本。
+    // 跨空行补齐的块交给 markdown-it 再渲染一次：预览里空行后的文字/列表是
+    // Markdown（会生成 <p>），直接按 HTML 插入会把它们当成连续空白合并成一行。
+    // 渲染 / 清洗结果按内容缓存：滚动时 widget 反复进出视口，不必重复解析。
+    const html = this.extended ? renderExtendedHtml(this.html) : this.html
+    const safe = sanitizeCached(html)
+
+    // 复用预览的排版链（prose + editor-content + 主题类），这样 HTML 里的
+    // 列表、标题、引用、段落等和 Markdown 预览使用同一套主题样式。
+    // 预览根节点的布局属性（padding / max-width / height / 主题面板背景）不能带进来，
+    // 否则一个 HTML 块会变成一个 900px 居中的整页容器，所以这里用内联样式覆盖。
+    const body = document.createElement('div')
+    body.className = `editor-content prose prose-lg max-w-none theme-${this.themeName}`
+    body.style.cssText = [
+      'padding:0',
+      'margin:0',
+      'max-width:none',
+      'width:auto',
+      'height:auto',
+      'background:transparent',
+      'box-shadow:none',
+      'border-radius:0',
+      // CodeMirror 的 .cm-content 是 pre-wrap；不关掉会把 HTML 源码里的换行都渲染出来
+      'white-space:normal',
+      'font-size:inherit',
+      'line-height:var(--line-height, 1.6)',
+      'color:var(--editor-text)',
+    ].join(';')
+    body.innerHTML = safe
+    // iframe 换成占位槽，本体交给常驻覆盖层（见 iframeOverlay.ts）：
+    // 块 widget 被视口回收时播放器不会被销毁，滚回来不重新加载。
+    // sanitize 已过滤掉不可嵌入的 src，这里再兜一层。
+    Array.from(body.querySelectorAll('iframe')).forEach((iframe, index) => {
+      const src = (iframe.getAttribute('src') || '').trim()
+      if (!isEmbeddableIframeSrc(src)) {
+        iframe.remove()
+        return
+      }
+      // 宽度占满内容列，高度用声明值（没有 height 时按声明宽度 16:9，
+      // 再没有就按内容列宽 16:9）—— 与之前的显示行为一致。
+      const wAttr = parseInt(iframe.getAttribute('width') || '', 10)
+      const hAttr = parseInt(iframe.getAttribute('height') || '', 10)
+      const height = hAttr > 0
+        ? hAttr
+        : Math.round((wAttr > 0 ? wAttr : (view.contentDOM.clientWidth > 0 ? view.contentDOM.clientWidth : 720)) * 9 / 16)
+      iframe.replaceWith(createIframeSlot({ kind: 'block', src, pos: this.pos, index, height }))
+    })
+    // 块内图片 / 折叠面板在测量之后才改变高度：通知 CM 重新测量。
+    for (const img of Array.from(body.querySelectorAll('img'))) {
+      if (img.complete) continue
+      img.addEventListener('load', () => view.requestMeasure(), { once: true })
+      img.addEventListener('error', () => view.requestMeasure(), { once: true })
+    }
+    for (const details of Array.from(body.querySelectorAll('details'))) {
+      details.addEventListener('toggle', () => view.requestMeasure())
+    }
+    wrap.appendChild(body)
+
+    // 整段都是危险内容（script / javascript: iframe / srcdoc）时不留空块占位。
+    if (!safe.trim()) wrap.classList.add('cm-live-block--html-empty')
     revealSourceOnClick(wrap, view, this.pos)
     return wrap
   }
@@ -454,8 +685,12 @@ class CodeBlockWidget extends WidgetType {
     pre.className = 'hljs'
     if (this.lang) pre.dataset.lang = this.lang
     const codeEl = document.createElement('code')
-    // 预生成逻辑行 + 行号；显隐由根类 code-block-line-numbers 控制
-    codeEl.innerHTML = withCodeLineNumbers(highlightCode(this.code, this.lang))
+    // 预生成逻辑行 + 行号；显隐由根类 code-block-line-numbers 控制。
+    // 高亮结果按内容缓存：滚出视口再滚回来不必重新高亮。
+    codeEl.innerHTML = codeHtmlCache.get(
+      `${this.lang}\n${this.code}`,
+      () => withCodeLineNumbers(highlightCode(this.code, this.lang)),
+    )
     pre.appendChild(codeEl)
     wrap.appendChild(pre)
     revealSourceOnClick(wrap, view, this.contentPos)
@@ -902,6 +1137,7 @@ class EditableTableWidget extends WidgetType {
   private _raf = 0
 
   constructor(private readonly data: TableData) { super() }
+
 
   eq(other: EditableTableWidget): boolean {
     // 位置也要比：文档前面的内容增删后，闭包里缓存的 cell.from/to 会失效
@@ -2213,6 +2449,79 @@ function tableAligns(state: EditorState, tableNode: any): TableAlign[] {
 }
 
 /* ------------------------------------------------------------------ */
+/*  Doc-level analysis cache                                           */
+/* ------------------------------------------------------------------ */
+
+export interface DocAnalysis {
+  docText: string
+  allLines: string[]
+  fn: FootnoteAnalysis
+}
+
+const docAnalysisCache = new WeakMap<CMText, DocAnalysis>()
+
+/**
+ * 文档内容级分析：全文文本、逐行数组、脚注。
+ *
+ * 这些结果只依赖文档文本，与语法树 / 选区无关。CodeMirror 的 Text 是不可变
+ * 对象，同一版本文档在多次事务间共享同一个 Text 实例，因此可以安全缓存。
+ * 大文档（两万行）下，选区移动、解析推进都不再重复做
+ * `toString()` / `split('\n')` / 全文脚注扫描。
+ */
+export function docAnalysis(doc: CMText): DocAnalysis {
+  const cached = docAnalysisCache.get(doc)
+  if (cached) return cached
+  const docText = doc.toString()
+  const allLines = docText.split('\n')
+  const value: DocAnalysis = { docText, allLines, fn: analyzeFootnotes(allLines) }
+  docAnalysisCache.set(doc, value)
+  return value
+}
+
+/* ------------------------------------------------------------------ */
+/*  Selection-sensitive block index                                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 「光标所在行会改变其装饰」的块候选：
+ *  · 光标进入块内时要展开源码（代码块、表格、公式块、图片行……）；
+ *  · 光标移出后要恢复 widget。
+ * 候选必须包含**当前被抑制**的块，否则光标从块内移出时无法判断需要重建。
+ */
+export interface BlockSelectionIndex {
+  /** 单行候选（1 基行号，升序去重） */
+  lines: number[]
+  /** 多行候选区间（1 基闭区间，按起点升序） */
+  intervals: Array<[number, number]>
+}
+
+/** 选区行范围 [startLine, endLine] 是否命中任何候选块。 */
+export function selectionTouchesBlock(
+  index: BlockSelectionIndex,
+  startLine: number,
+  endLine: number,
+): boolean {
+  if (startLine > endLine) [startLine, endLine] = [endLine, startLine]
+  for (const [from, to] of index.intervals) {
+    if (from > endLine) break
+    if (to >= startLine) return true
+  }
+  let lo = 0
+  let hi = index.lines.length - 1
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    const line = index.lines[mid]
+    if (line < startLine) lo = mid + 1
+    else if (line > endLine) hi = mid - 1
+    else return true
+  }
+  return false
+}
+
+/** 每次构建的候选索引，按装饰集对象缓存（装饰集不可变）。 */
+const selectionIndexByDeco = new WeakMap<DecorationSet, BlockSelectionIndex>()
+
+/* ------------------------------------------------------------------ */
 /*  Build decorations                                                  */
 /* ------------------------------------------------------------------ */
 
@@ -2226,21 +2535,44 @@ function buildBlockDecorations(state: EditorState): DecorationSet {
 
   // 数学公式 / Mermaid 是核心能力，永远可用；Mermaid 模块本身仍按需加载。
   const settings = useSettingsStore.getState()
+  const themeName = settings.currentTheme
   // 对齐方式也会影响 Markmap 的 JS 变换，必须进 key 让 widget 重建。
   const themeKey = `${settings.currentTheme}:${settings.isDark ? 'dark' : 'light'}:${liveThemeEpoch}:${settings.diagramAlign}`
 
   // 脚注全文分析：续行在 lezer 里是 CodeBlock，但不能当代码块渲染（也不该跳过行内扫描）
-  const allLines = doc.toString().split('\n')
-  const fn = analyzeFootnotes(allLines)
+  const { docText, allLines, fn } = docAnalysis(doc)
+
+  // 选区敏感候选：光标进入时展开源码、移出时恢复 widget 的块。
+  // 只用于判断「选区变化是否需要重建」，不参与装饰本身。
+  const selIndex: BlockSelectionIndex = { lines: [], intervals: [] }
+  const markLine = (line: number) => { selIndex.lines.push(line) }
+  const markRange = (from: number, to: number) => { selIndex.intervals.push([from, to]) }
 
   // 收集 HTMLBlock 覆盖的行号，供下方 mermaid/公式/图片行扫描跳过，
   // 避免块内文本（如表格单元格里的 ```mermaid）被误判并导致装饰重叠。
+  //
+  // Lezer 会在空行处截断 HTMLBlock（CommonMark 的 HTML block type 6），
+  // 但预览的 markdown-it 输出保留了开标签，空行后的段落仍落在 <blockquote>/<div>
+  // 内。实时模式必须把未闭合容器补齐到闭合标签，否则引用会被拆开、内容跑到外面。
   const htmlBlockLines = new Set<number>()
+  /** HTMLBlock 首位置 → 补齐容器后的结束位置（只记录没被前一个扩展范围吞掉的节点） */
+  const htmlBlockEnds = new Map<number, number>()
+  let htmlConsumedTo = -1
   tree.iterate({
     enter(node) {
       if (node.name !== 'HTMLBlock') return
+      if (node.from < htmlConsumedTo) return
+      if (isQuotedInlineHtmlBlock(state, node)) {
+        // 只标记首行，防止“独占一行 HTML”扫描再把它做成块 widget；
+        // 后面的引用行继续按普通 Markdown 引用渲染。
+        htmlBlockLines.add(doc.lineAt(node.from).number)
+        return
+      }
+      const end = extendHtmlContainerBlock(docText, node.from, node.to)
+      htmlBlockEnds.set(node.from, end)
+      htmlConsumedTo = end
       const sL = doc.lineAt(node.from).number
-      const eL = doc.lineAt(Math.min(node.to, doc.length)).number
+      const eL = doc.lineAt(Math.min(end, doc.length)).number
       for (let ln = sL; ln <= eL; ln++) htmlBlockLines.add(ln)
     },
   })
@@ -2310,6 +2642,9 @@ function buildBlockDecorations(state: EditorState): DecorationSet {
     },
   })
 
+  // 代码块（含 mermaid / markmap）都是选区敏感块：光标进入时展开源码
+  for (const block of codeBlocks) markRange(block.start, block.end)
+
   // --- Mermaid blocks ---
   for (const block of codeBlocks) {
     if (!block.fenced || block.lang.toLowerCase() !== 'mermaid') continue
@@ -2352,9 +2687,10 @@ function buildBlockDecorations(state: EditorState): DecorationSet {
       if (node.name !== 'CommentBlock') return
       const start = doc.lineAt(node.from).number
       const end = doc.lineAt(Math.min(node.to, doc.length)).number
-      if (isCaretInside(start, end)) return
       const raw = doc.sliceString(node.from, node.to)
       if (!raw.trim()) return
+      markRange(start, end)
+      if (isCaretInside(start, end)) return
       ranges.push(Decoration.replace({
         widget: new CommentBlockWidget(raw, doc.line(start).from),
         block: true,
@@ -2367,10 +2703,11 @@ function buildBlockDecorations(state: EditorState): DecorationSet {
     const lineNo = lineIdx + 1
     if (lineNo < 1 || lineNo > doc.lines) continue
     if (codeLines.has(lineNo)) continue
-    if (lineNo >= curLineStart && lineNo <= curLineEnd) continue
     const line = doc.line(lineNo)
     const text = line.text.replace(/^[ \t]{1,4}/, '')
     if (!text.trim()) continue
+    markLine(lineNo)
+    if (lineNo >= curLineStart && lineNo <= curLineEnd) continue
     ranges.push(Decoration.replace({
       widget: new FnBodyWidget(text, line.from),
       block: true,
@@ -2391,7 +2728,10 @@ function buildBlockDecorations(state: EditorState): DecorationSet {
     // 单行块级公式: $$formula$$（允许行首有列表标记 -/1. 等）
     const singleMatch = line.text.match(/^(?:\s*(?:[-*+]|\d+\.\s))?\s*\$\$(.+?)\$\$\s*$/)
     if (singleMatch) {
+      markLine(i)
       if (isCaretInside(i, i)) {
+        // 编辑态源码可见：与渲染态公式块一样的左右/上下内边距。
+        ranges.push(...blockEditPad(line.from, true, true))
         ranges.push(Decoration.widget({
           widget: new KatexPreviewWidget(singleMatch[1].trim()),
           block: true,
@@ -2417,6 +2757,7 @@ function buildBlockDecorations(state: EditorState): DecorationSet {
     }
     if (endLine <= i) continue
     for (let j = i; j <= endLine; j++) consumed.add(j)
+    markRange(i, endLine)
     const endDocLine = doc.line(endLine)
     const tex = doc.sliceString(line.from, endDocLine.to)
       // 去掉开头 `$$`（含列表标记）与结尾 `$$`，中间换行原样保留给 KaTeX
@@ -2424,6 +2765,10 @@ function buildBlockDecorations(state: EditorState): DecorationSet {
       .replace(/\n?\s*\$\$\s*$/, '')
       .trim()
     if (isCaretInside(i, endLine)) {
+      // 编辑态源码可见：首/末行补上下内边距，每行补左右内边距。
+      for (let j = i; j <= endLine; j++) {
+        ranges.push(...blockEditPad(doc.line(j).from, j === i, j === endLine))
+      }
       ranges.push(Decoration.widget({
         widget: new KatexPreviewWidget(tex),
         block: true,
@@ -2441,7 +2786,6 @@ function buildBlockDecorations(state: EditorState): DecorationSet {
   // 行级渲染：整行换成 HTML，但非公式片段交给 markdown-it inline 渲染 ——
   // 同一行的 **加粗**、`代码`、链接、删除线都保留（旧实现只转义成纯文本）。
   for (let i = 1; i <= doc.lines; i++) {
-    if (i >= curLineStart && i <= curLineEnd) continue
     if (htmlBlockLines.has(i)) continue
     if (codeLines.has(i)) continue
     if (tableLines.has(i)) continue
@@ -2453,6 +2797,8 @@ function buildBlockDecorations(state: EditorState): DecorationSet {
     // 独占一行的图片由 ImageWidget 处理
     if (parseImageMarkdown(text)) continue
     if (!splitInlineMath(text)) continue
+    markLine(i)
+    if (i >= curLineStart && i <= curLineEnd) continue
     ranges.push(Decoration.replace({
       widget: new KatexInlineLineWidget(text, line.from),
       block: true,
@@ -2461,24 +2807,23 @@ function buildBlockDecorations(state: EditorState): DecorationSet {
 
   // --- Images ---
   for (let i = 1; i <= doc.lines; i++) {
-    if (i >= curLineStart && i <= curLineEnd) continue
     if (htmlBlockLines.has(i)) continue
     if (codeLines.has(i)) continue
     if (tableLines.has(i)) continue
     if (fn.continuationLines.has(i - 1)) continue
     const line = doc.line(i)
     const img = parseImageMarkdown(line.text)
-    if (img) {
-      ranges.push(Decoration.replace({
-        widget: new ImageWidget(img.src, img.alt, img.title),
-        block: true,
-      }).range(line.from, line.to))
-    }
+    if (!img) continue
+    markLine(i)
+    if (i >= curLineStart && i <= curLineEnd) continue
+    ranges.push(Decoration.replace({
+      widget: new ImageWidget(img.src, img.alt, img.title),
+      block: true,
+    }).range(line.from, line.to))
   }
 
   // --- 引用式链接定义行：`[label]: url` 折叠成 chip（光标进入恢复源码） ---
   for (let i = 1; i <= doc.lines; i++) {
-    if (i >= curLineStart && i <= curLineEnd) continue
     if (htmlBlockLines.has(i)) continue
     if (codeLines.has(i)) continue
     if (tableLines.has(i)) continue
@@ -2487,6 +2832,8 @@ function buildBlockDecorations(state: EditorState): DecorationSet {
     const line = doc.line(i)
     const def = parseReferenceDefinition(line.text)
     if (!def || !def.dest) continue
+    markLine(i)
+    if (i >= curLineStart && i <= curLineEnd) continue
     ranges.push(Decoration.replace({
       widget: new LinkDefinitionWidget(def.label, def.dest, def.title, line.from),
       block: true,
@@ -2497,11 +2844,13 @@ function buildBlockDecorations(state: EditorState): DecorationSet {
   // 标题列表只在真的存在占位行时才算（collectHeadings 是全文扫描）
   const tocLines: number[] = []
   for (let i = 1; i <= doc.lines; i++) {
-    if (i >= curLineStart && i <= curLineEnd) continue
     if (codeLines.has(i)) continue
     if (htmlBlockLines.has(i)) continue
     if (fn.continuationLines.has(i - 1)) continue
-    if (TOC_LINE_RE.test(doc.line(i).text)) tocLines.push(i)
+    if (!TOC_LINE_RE.test(doc.line(i).text)) continue
+    markLine(i)
+    if (i >= curLineStart && i <= curLineEnd) continue
+    tocLines.push(i)
   }
   if (tocLines.length > 0) {
     const headings = collectHeadings(allLines)
@@ -2518,21 +2867,26 @@ function buildBlockDecorations(state: EditorState): DecorationSet {
   tree.iterate({
     enter(node) {
       if (node.name !== 'HTMLBlock') return
+      const end = htmlBlockEnds.get(node.from)
+      if (end == null) return
       const startLine = doc.lineAt(node.from).number
-      const endLine = doc.lineAt(Math.min(node.to, doc.length)).number
-      if (curLineStart >= startLine && curLineStart <= endLine) return
-      const html = doc.sliceString(node.from, node.to)
+      const endLine = doc.lineAt(Math.min(end, doc.length)).number
+      const html = doc.sliceString(node.from, end)
       if (!html.trim()) return
+      markRange(startLine, endLine)
+      if (curLineStart >= startLine && curLineStart <= endLine) return
+      // 补齐范围里出现空行，说明中间夹着原 HTMLBlock 之外的 Markdown 段落；
+      // 这种块要再走 markdown-it 才能生成预览里的 <p>/列表。
+      const extended = end > node.to && /\n[ \t]*\n/.test(docText.slice(node.to, end))
       ranges.push(Decoration.replace({
-        widget: new HtmlBlockWidget(html, node.from),
+        widget: new HtmlBlockWidget(html, node.from, themeName, extended),
         block: true,
-      }).range(node.from, node.to))
+      }).range(node.from, end))
     },
   })
 
   // --- Standalone inline HTML lines (single element on its own line, e.g. <span>…) ---
   for (let i = 1; i <= doc.lines; i++) {
-    if (i >= curLineStart && i <= curLineEnd) continue
     if (htmlBlockLines.has(i)) continue
     if (codeLines.has(i)) continue
     if (tableLines.has(i)) continue
@@ -2543,8 +2897,10 @@ function buildBlockDecorations(state: EditorState): DecorationSet {
     // 整行是一个完整的成对元素：<tag …>…</tag>
     const m = t.match(/^<([a-zA-Z][a-zA-Z0-9-]*)(?:\s[^>]*)?>[\s\S]*<\/\1>\s*$/)
     if (!m) continue
+    markLine(i)
+    if (i >= curLineStart && i <= curLineEnd) continue
     ranges.push(Decoration.replace({
-      widget: new HtmlBlockWidget(t, line.from),
+      widget: new HtmlBlockWidget(t, line.from, themeName, false),
       block: true,
     }).range(line.from, line.to))
   }
@@ -2555,20 +2911,34 @@ function buildBlockDecorations(state: EditorState): DecorationSet {
       if (node.name !== 'Table') return
       const startLine = doc.lineAt(node.from).number
       const endLine = doc.lineAt(Math.min(node.to, doc.length)).number
-      if (curLineStart >= startLine && curLineStart <= endLine) return
+      if (htmlBlockLines.has(startLine)) return
 
       const data = extractTableData(state, node.node)
-      if (data) {
-        ranges.push(Decoration.replace({
-          widget: new EditableTableWidget(data),
-          block: true,
-        }).range(node.from, node.to))
-      }
+      if (!data) return
+      markRange(startLine, endLine)
+      if (curLineStart >= startLine && curLineStart <= endLine) return
+      ranges.push(Decoration.replace({
+        widget: new EditableTableWidget(data),
+        block: true,
+      }).range(node.from, node.to))
     },
   })
 
   ranges.sort((a, b) => a.from - b.from || a.value.startSide - b.value.startSide)
-  return Decoration.set(ranges)
+  const decorations = Decoration.set(ranges)
+
+  // 索引只用于后续选区变化的快速判断：排序去重后按装饰集缓存。
+  selIndex.lines.sort((a, b) => a - b)
+  if (selIndex.lines.length > 1) {
+    let w = 1
+    for (let i = 1; i < selIndex.lines.length; i++) {
+      if (selIndex.lines[i] !== selIndex.lines[i - 1]) selIndex.lines[w++] = selIndex.lines[i]
+    }
+    selIndex.lines.length = w
+  }
+  selIndex.intervals.sort((a, b) => a[0] - b[0])
+  selectionIndexByDeco.set(decorations, selIndex)
+  return decorations
 }
 
 /* ------------------------------------------------------------------ */
@@ -2584,9 +2954,32 @@ const blockDecorField = StateField.define<DecorationSet>({
   update(deco, tr) {
     const themeEffect = tr.effects.find((e) => e.is(liveThemeChanged))
     if (themeEffect) liveThemeEpoch = themeEffect.value
-    if (tr.docChanged || tr.selection || themeEffect) {
+    if (tr.docChanged || themeEffect) return buildBlockDecorations(tr.state)
+
+    if (tr.selection) {
+      // 光标只在普通正文之间移动时，块装饰不会变化：直接复用旧装饰，
+      // 避免大文档下每次方向键/点击都做一次全文扫描。
+      const index = selectionIndexByDeco.get(deco)
+      if (index && !syntaxTreeAdvanced(tr)) {
+        const prev = tr.startState.selection.main
+        const next = tr.state.selection.main
+        const prevStart = tr.startState.doc.lineAt(prev.from).number
+        const prevEnd = tr.startState.doc.lineAt(prev.to).number
+        const nextStart = tr.state.doc.lineAt(next.from).number
+        const nextEnd = tr.state.doc.lineAt(next.to).number
+        if (
+          !selectionTouchesBlock(index, prevStart, prevEnd) &&
+          !selectionTouchesBlock(index, nextStart, nextEnd)
+        ) {
+          return deco.map(tr.changes)
+        }
+      }
       return buildBlockDecorations(tr.state)
     }
+
+    // 虚拟化模式下语法树是后台分片解析的：解析推进事务必须重建，
+    // 否则后面才解析到的表格 / 代码块 / HTML 块永远不会变成 widget。
+    if (syntaxTreeAdvanced(tr)) return buildBlockDecorations(tr.state)
     return deco.map(tr.changes)
   },
   provide: (f) => [
@@ -2642,6 +3035,26 @@ const liveBlocksTheme = EditorView.theme({
   '.cm-live-block--html': {
     overflow: 'auto',
   },
+  // 清洗后什么都不剩的 HTML 块（script / javascript: iframe）：不再占一行高度
+  '.cm-live-block--html-empty': {
+    display: 'none',
+  },
+  // HTML 块内的引用 / 段落内边距：
+  //  · 块首/块尾不要再叠加主题的 1em 外边距（宿主本身已有 0.6em 间距）；
+  //  · 引用内部的段落间距和实时模式的 Markdown 引用统一为 0.5em，
+  //    否则两个 <p> 之间会空出整整一行，看起来像引用被拆开。
+  '.cm-live-block--html .editor-content.editor-content > :first-child': {
+    marginTop: '0',
+  },
+  '.cm-live-block--html .editor-content.editor-content > :last-child': {
+    marginBottom: '0',
+  },
+  '.cm-live-block--html .editor-content.editor-content blockquote p': {
+    marginBottom: '0.5em',
+  },
+  '.cm-live-block--html .editor-content.editor-content blockquote > :last-child': {
+    marginBottom: '0',
+  },
   '.cm-live-block--html table': {
     borderCollapse: 'collapse',
     width: '100%',
@@ -2658,6 +3071,11 @@ const liveBlocksTheme = EditorView.theme({
     fontWeight: '600',
   },
   // Table — matches preview mode styles
+  // 表格宿主不再叠 base .cm-live-block 的上下 padding：
+  // Shadow DOM 的 .table-wrap 已有 20px 内边距，二者相加会让表格上方空出一大截。
+  '.cm-live-block--table': {
+    padding: '0',
+  },
   '.cm-live-block--table table': {
     borderCollapse: 'collapse',
     width: '100%',
