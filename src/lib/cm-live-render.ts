@@ -1405,6 +1405,25 @@ export const liveEditHighlightStyle = HighlightStyle.define([
   { tag: t.attributeValue, color: 'var(--code-string)' },
 ])
 
+/**
+ * 引用左侧竖条：每层引用一条，画在主题 blockquote 的 margin 之后；
+ * 位置 / 宽度 / 颜色来自 themeLoader 同步的 --live-quote-* 变量。
+ * 变量尚未写入时保持旧的 3px 竖条、18px 层级间距。
+ */
+function quoteBarGradient(depth: number): string {
+  const offset = 'var(--live-quote-bar-offset, 0px)'
+  const unit = 'var(--live-quote-left-unit, 18px)'
+  const width = 'var(--live-quote-bar-w, 3px)'
+  const color = 'var(--live-quote-bar, var(--code-quote-bar))'
+  const stops: string[] = []
+  for (let k = 0; k < depth; k++) {
+    const start = `calc(${offset} + ${k} * ${unit})`
+    const end = `calc(${offset} + ${k} * ${unit} + ${width})`
+    stops.push(`transparent ${start}`, `${color} ${start}`, `${color} ${end}`, `transparent ${end}`)
+  }
+  return `linear-gradient(to right, ${stops.join(', ')})`
+}
+
 export const liveEditTheme = EditorView.theme({
   '.cm-line': { fontVariantLigatures: 'none' },
   // 标题不再自带上下 padding：块间距由统一的 .cm-md-block-gap 提供，
@@ -1449,26 +1468,35 @@ export const liveEditTheme = EditorView.theme({
   // 文本内边距只在「引用前缀已隐藏」时由 .cm-md-quote-line-pad-N 提供；
   // 光标行保留 `> ` 源码，由源码本身缩进，不再叠加 padding。
   '.cm-md-quote-line': {
-    color: 'var(--code-quote-fg)', fontStyle: 'italic', backgroundColor: 'var(--code-quote-bg)',
+    color: 'var(--live-quote-fg, var(--code-quote-fg))',
+    fontStyle: 'var(--live-quote-font-style, italic)',
+    fontWeight: 'var(--live-quote-weight, 400)',
+    textAlign: 'var(--live-quote-align, start)',
+    backgroundColor: 'var(--live-quote-bg, var(--code-quote-bg))',
   },
-  '.cm-md-quote-d1': {
-    backgroundImage: 'linear-gradient(to right, var(--code-quote-bar) 0 3px, transparent 3px)',
-  },
-  '.cm-md-quote-d2': {
-    backgroundImage: 'linear-gradient(to right, var(--code-quote-bar) 0 3px, transparent 3px 18px, var(--code-quote-bar) 18px 21px, transparent 21px)',
-  },
-  '.cm-md-quote-d3': {
-    backgroundImage: 'linear-gradient(to right, var(--code-quote-bar) 0 3px, transparent 3px 18px, var(--code-quote-bar) 18px 21px, transparent 21px 36px, var(--code-quote-bar) 36px 39px, transparent 39px)',
-  },
-  '.cm-md-quote-d4': {
-    backgroundImage: 'linear-gradient(to right, var(--code-quote-bar) 0 3px, transparent 3px 18px, var(--code-quote-bar) 18px 21px, transparent 21px 36px, var(--code-quote-bar) 36px 39px, transparent 39px 54px, var(--code-quote-bar) 54px 57px, transparent 57px)',
-  },
+  '.cm-md-quote-d1': { backgroundImage: quoteBarGradient(1) },
+  '.cm-md-quote-d2': { backgroundImage: quoteBarGradient(2) },
+  '.cm-md-quote-d3': { backgroundImage: quoteBarGradient(3) },
+  '.cm-md-quote-d4': { backgroundImage: quoteBarGradient(4) },
   // 双写类名提升特异性：CodeMirror 的 `.cm-line` padding 规则会吃掉单类声明。
+  // 左/右缩进由主题 blockquote 的 computed 几何算出来（--live-quote-pad/right-N）；
   // `--quote-pad` 供列表悬挂缩进拼接（引用里的列表正文要再加上引用缩进）。
-  '.cm-md-quote-line.cm-md-quote-line-pad-1': { paddingLeft: '15px', '--quote-pad': '15px' },
-  '.cm-md-quote-line.cm-md-quote-line-pad-2': { paddingLeft: '33px', '--quote-pad': '33px' },
-  '.cm-md-quote-line.cm-md-quote-line-pad-3': { paddingLeft: '51px', '--quote-pad': '51px' },
-  '.cm-md-quote-line.cm-md-quote-line-pad-4': { paddingLeft: '69px', '--quote-pad': '69px' },
+  '.cm-md-quote-line.cm-md-quote-line-pad-1': {
+    paddingLeft: 'var(--live-quote-pad-1, 15px)', paddingRight: 'var(--live-quote-right-1, 0px)',
+    '--quote-pad': 'var(--live-quote-pad-1, 15px)',
+  },
+  '.cm-md-quote-line.cm-md-quote-line-pad-2': {
+    paddingLeft: 'var(--live-quote-pad-2, 33px)', paddingRight: 'var(--live-quote-right-2, 0px)',
+    '--quote-pad': 'var(--live-quote-pad-2, 33px)',
+  },
+  '.cm-md-quote-line.cm-md-quote-line-pad-3': {
+    paddingLeft: 'var(--live-quote-pad-3, 51px)', paddingRight: 'var(--live-quote-right-3, 0px)',
+    '--quote-pad': 'var(--live-quote-pad-3, 51px)',
+  },
+  '.cm-md-quote-line.cm-md-quote-line-pad-4': {
+    paddingLeft: 'var(--live-quote-pad-4, 69px)', paddingRight: 'var(--live-quote-right-4, 0px)',
+    '--quote-pad': 'var(--live-quote-pad-4, 69px)',
+  },
   // 提示块标题：与预览一致，图标由 CSS mask 绘制，标题文字由 widget 写入
   '.cm-md-alert-title': {
     display: 'inline-flex', alignItems: 'center', gap: '0.4em', maxWidth: '100%',
@@ -1508,10 +1536,10 @@ export const liveEditTheme = EditorView.theme({
     paddingLeft: '1em',
     paddingRight: '1em',
   },
-  '.cm-line.cm-md-block-edit.cm-md-quote-line-pad-1': { paddingLeft: 'calc(15px + 1em)' },
-  '.cm-line.cm-md-block-edit.cm-md-quote-line-pad-2': { paddingLeft: 'calc(33px + 1em)' },
-  '.cm-line.cm-md-block-edit.cm-md-quote-line-pad-3': { paddingLeft: 'calc(51px + 1em)' },
-  '.cm-line.cm-md-block-edit.cm-md-quote-line-pad-4': { paddingLeft: 'calc(69px + 1em)' },
+  '.cm-line.cm-md-block-edit.cm-md-quote-line-pad-1': { paddingLeft: 'calc(var(--live-quote-pad-1, 15px) + 1em)' },
+  '.cm-line.cm-md-block-edit.cm-md-quote-line-pad-2': { paddingLeft: 'calc(var(--live-quote-pad-2, 33px) + 1em)' },
+  '.cm-line.cm-md-block-edit.cm-md-quote-line-pad-3': { paddingLeft: 'calc(var(--live-quote-pad-3, 51px) + 1em)' },
+  '.cm-line.cm-md-block-edit.cm-md-quote-line-pad-4': { paddingLeft: 'calc(var(--live-quote-pad-4, 69px) + 1em)' },
   '.cm-line.cm-md-block-edit-first': { paddingTop: '0.8em' },
   '.cm-line.cm-md-block-edit-last': { paddingBottom: '0.8em' },
   // ====== 统一块间距 / 空行折叠（见 buildDecorations 里的注释） ======

@@ -487,7 +487,9 @@ class KatexInlineLineWidget extends WidgetType {
     wrap.className = 'cm-live-block cm-live-block--katex-inline-line'
     if (this.quoteDepth > 0) {
       wrap.classList.add('cm-md-quote-line', `cm-md-quote-d${this.quoteDepth}`)
-      wrap.style.paddingLeft = `${QUOTE_PAD_PX[this.quoteDepth]}px`
+      const pad = QUOTE_PAD_PX[this.quoteDepth]
+      wrap.style.paddingLeft = `var(--live-quote-pad-${this.quoteDepth}, ${pad}px)`
+      wrap.style.paddingRight = `var(--live-quote-right-${this.quoteDepth}, 0px)`
     }
     revealSourceOnClick(wrap, view, this.pos)
     const cached = inlineRichHtmlCache.peek(this._lineText)
@@ -793,7 +795,9 @@ class CodeBlockWidget extends WidgetType {
       // 引用里的代码块：外层补引用底色 / 竖条与左缩进，代码框仍保持自己的灰底。
       const host = document.createElement('div')
       host.className = `cm-live-block--quote-code cm-md-quote-line cm-md-quote-d${this.quoteDepth}`
-      host.style.paddingLeft = `${QUOTE_PAD_PX[this.quoteDepth]}px`
+      const pad = QUOTE_PAD_PX[this.quoteDepth]
+      host.style.paddingLeft = `var(--live-quote-pad-${this.quoteDepth}, ${pad}px)`
+      host.style.paddingRight = `var(--live-quote-right-${this.quoteDepth}, 0px)`
       host.appendChild(root)
       revealSourceOnClick(host, view, this.contentPos)
       return host
