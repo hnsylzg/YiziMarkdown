@@ -123,7 +123,10 @@ function BookPage({ html, index, side, front }: FlipPage & { front?: string }) {
       data-front={front || undefined}
       data-page={index >= 0 ? index : undefined}
     >
-      <div className="reader-page-inner reader-content" dangerouslySetInnerHTML={{ __html: sanitizeUserHtml(html) }} />
+      {/* 页面 HTML 在分页前已经 sanitize 过。这里不能再清洗一遍：
+          Mermaid 的 SVG 是分页前刚插入的，<style> 在 SVG 内，再清洗会被
+          FORBID_TAGS 里的 style 去掉，图表就只剩 SVG 默认的纯黑。 */}
+      <div className="reader-page-inner reader-content" dangerouslySetInnerHTML={{ __html: html }} />
       {index >= 0 && !front && <span className="reader-folio">{index + 1}</span>}
     </div>
   )
@@ -136,8 +139,10 @@ function BookPage({ html, index, side, front }: FlipPage & { front?: string }) {
  * 这种 ID 选择器，去掉后会退回 SVG 默认黑色。
  */
 function stripHtmlIds(html: string): string {
+  // html 来自分页后的页面，已经在渲染前 sanitize 过；这里保持原样插入，
+  // 否则会连带删掉 Mermaid SVG 里的 <style>（图表变纯黑）。
   const holder = document.createElement('div')
-  holder.innerHTML = sanitizeUserHtml(html)
+  holder.innerHTML = html
   for (const el of Array.from(holder.querySelectorAll<HTMLElement>('[id]'))) {
     if (!el.closest('svg')) el.removeAttribute('id')
   }
