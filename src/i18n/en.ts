@@ -328,7 +328,7 @@ export const en = {
     // 编辑器设置
     font: 'Font',
     sourceMode: 'Source mode',
-    previewMode: 'Preview mode',
+    previewMode: 'Visual',
     searchLocalFonts: 'Search local fonts...',
     loadLocalFonts: 'Load local fonts',
     localFontsHint: 'Loaded only when you click, then cached locally. This keeps the settings panel fast.',
@@ -339,7 +339,7 @@ export const en = {
     lineHeight: 'Line height: {n}',
     diagramAlign: 'Center diagrams & formulas',
     imageAlign: 'Center images',
-    previewLayout: 'Preview Layout',
+    previewLayout: 'Visual Layout',
     display: 'Display',
     showLineNumbers: 'Show line numbers',
     wordWrap: 'Word wrap',
@@ -605,6 +605,7 @@ export const en = {
     toggleFullscreen: 'Toggle Fullscreen',
   },
   app: {
+    fileChangedExternally: '{name} changed on disk; your unsaved changes were kept.',
     restoring: 'Restoring content…',
     storageDegraded: 'Local cache is full: contents of saved files are no longer cached (files on disk are unaffected). Unsaved changes are still cached.',
     storageLostUnsaved: 'Local cache write failed — unsaved changes may not survive a restart. Press Ctrl+S now.',

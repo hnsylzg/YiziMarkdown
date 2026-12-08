@@ -328,7 +328,7 @@ export const zhTW = {
     // 編輯器設定
     font: '字型',
     sourceMode: '源碼',
-    previewMode: '預覽模式',
+    previewMode: '視覺化',
     searchLocalFonts: '搜尋本地字型...',
     loadLocalFonts: '載入本機字型',
     localFontsHint: '僅在點擊後讀取並快取於本機，避免進入設定時卡頓。',
@@ -339,7 +339,7 @@ export const zhTW = {
     lineHeight: '行高: {n}',
     diagramAlign: '圖表 / 公式居中',
     imageAlign: '圖片居中',
-    previewLayout: '預覽排版',
+    previewLayout: '視覺化排版',
     display: '顯示',
     showLineNumbers: '顯示行號',
     wordWrap: '自動換行',
@@ -603,6 +603,7 @@ export const zhTW = {
     toggleFullscreen: '切換全螢幕',
   },
   app: {
+    fileChangedExternally: '{name} 已在外部修改，已保留目前未儲存的內容。',
     restoring: '正在還原內容…',
     storageDegraded: '本機快取空間不足：已停止快取「已儲存檔案」的正文（磁碟上的檔案不受影響），未儲存的修改仍在快取中。',
     storageLostUnsaved: '本機快取寫入失敗，未儲存的修改可能無法在重新啟動後還原，請立即按 Ctrl+S 儲存。',

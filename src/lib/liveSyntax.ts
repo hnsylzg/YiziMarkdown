@@ -686,6 +686,66 @@ export function analyzeFootnotes(lines: string[]): FootnoteAnalysis {
 export const TOC_LINE_RE = /^\s*\[\[?toc\]\]?\s*$/i
 
 // ---------------------------------------------------------------------------
+// 引用前缀
+// ---------------------------------------------------------------------------
+
+/** 引用层级对应的左侧内边距（px），与实时栏引用行 / 预览引用缩进一致。 */
+export const QUOTE_PAD_PX = [0, 15, 33, 51, 69] as const
+
+/**
+ * 行首引用前缀（`> ` / `> > `）的长度与层数。
+ * 非引用行为 `{ length: 0, depth: 0 }`；层数最多按 4 计（与引用样式一致）。
+ */
+export function quotePrefixOf(line: string): { length: number; depth: number } {
+  const m = /^\s*(?:>\s?)+/.exec(line)
+  if (!m) return { length: 0, depth: 0 }
+  return {
+    length: m[0].length,
+    depth: Math.min(4, (m[0].match(/>/g) || []).length),
+  }
+}
+
+/** 去掉行首引用前缀，得到引用内容；非引用行原样返回。 */
+export function stripQuotePrefix(line: string): string {
+  return line.slice(quotePrefixOf(line).length)
+}
+
+/**
+ * 从围栏代码块的源码行提取语言与内容。
+ *
+ *  · `quoted`：代码块在引用里，每行先剥掉 `> ` 前缀（非引用块不能剥，
+ *    否则代码内容自身以 `>` 开头时会被误删）；
+ *  · 围栏允许任意容器缩进（列表项里的 ``` 常缩进 4 格甚至更深）；
+ *  · 内容行按开启围栏的缩进量剥掉容器缩进，多出来的缩进保留；
+ *  · 末行是闭合围栏时不进入内容。
+ */
+export function extractFencedCode(
+  rawLines: string[],
+  quoted = false,
+): { lang: string; code: string } {
+  if (rawLines.length === 0) return { lang: '', code: '' }
+  const stripPrefix = (line: string) => (quoted ? stripQuotePrefix(line) : line)
+  const first = stripPrefix(rawLines[0])
+  const open = /^([ \t]*)(`{3,}|~{3,})\s*([^\s`~]*)/.exec(first)
+  const containerIndent = open?.[1].length ?? 0
+  const lang = (open?.[3] || '').trim().split(/[\s{]/)[0]
+  let contentEnd = rawLines.length - 1
+  if (
+    rawLines.length > 1 &&
+    /^\s*(`{3,}|~{3,})\s*$/.test(stripPrefix(rawLines[rawLines.length - 1]))
+  ) {
+    contentEnd = rawLines.length - 2
+  }
+  const code = rawLines.slice(1, contentEnd + 1).map((raw) => {
+    const line = stripPrefix(raw)
+    let removed = 0
+    while (removed < containerIndent && (line[removed] === ' ' || line[removed] === '\t')) removed++
+    return line.slice(removed)
+  }).join('\n')
+  return { lang, code }
+}
+
+// ---------------------------------------------------------------------------
 // 列表行（实时行级装饰用）
 // ---------------------------------------------------------------------------
 
@@ -693,10 +753,10 @@ export interface ListLinePlan {
   kind: 'bullet' | 'ordered' | 'task-bullet' | 'task-ordered'
   checked: boolean
   /**
-   * 需要隐藏的记号范围（相对行首，不含行首缩进）：
+   * 行首标记范围（相对行首，不含行首缩进）：
    *   - `- ` / `* ` / `+ `（含后随空格）
    *   - 任务项 `- [ ] ` 的整段，或有序任务项 `1. [ ] ` 里的 `[ ] `
-   * 普通有序列表的编号始终可见，返回 null。
+   *   - 普通有序列表的 `1. `（渲染层换成固定宽度的编号槽）
    */
   marker: { from: number; to: number } | null
   /**
@@ -778,16 +838,20 @@ export function planListLine(lineText: string, caretOnLine: boolean): ListLinePl
     }
   }
 
-  // 普通有序列表：编号本身就是源码的一部分，没有可隐藏的记号
-  const ordered = /^(\s*)\d+[.)]\s/.exec(body)
+  // 普通有序列表：编号（含点号与后随空格）是正文的起点标记。
+  // 渲染层把它换成固定 1.2em 的 marker 槽，正文才能和无序列表对齐
+  // —— 源码直接排版时，`1.` 与 `10.` 的宽度差会把正文推来推去。
+  const ordered = /^(\s*)(\d+[.)][ \t]+)/.exec(body)
   if (ordered) {
+    const indent = ordered[1].length
+    const markerFrom = quoteLen + indent
     return {
       kind: 'ordered',
       checked: false,
-      marker: null,
+      marker: { from: markerFrom, to: markerFrom + ordered[2].length },
       checkbox: null,
       indentFrom: quoteLen,
-      indent: ordered[1].length,
+      indent,
     }
   }
 

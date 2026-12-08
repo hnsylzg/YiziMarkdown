@@ -5,7 +5,6 @@ import 'construct-style-sheets-polyfill'
 // highlight.js 代码高亮样式：变量化版本，跟随主题（取代写死的浅色 github.css）
 import './styles/hljs-theme.css'
 import App from './App'
-import PresentationWindow from './components/PresentationWindow'
 import './styles/globals.css'
 import { applyInstallLanguage, applySystemLanguageOnFirstRun } from './lib/installLanguage'
 
@@ -33,6 +32,7 @@ const isPresentationWindow = (() => {
 async function bootstrap() {
   // 演示窗口：界面只是一层幻灯片，语言/主题都已随快照或本地设置就绪，直接渲染
   if (isPresentationWindow) {
+    const { default: PresentationWindow } = await import('./components/PresentationWindow')
     ReactDOM.createRoot(document.getElementById('root')!).render(
       <React.StrictMode>
         <PresentationWindow />

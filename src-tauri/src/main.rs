@@ -71,6 +71,28 @@ fn read_file(path: String) -> Result<FileReadResult, String> {
     }
 }
 
+#[derive(Serialize)]
+struct FileStatResult {
+    mtime_ms: u64,
+    size: u64,
+}
+
+/// 本地文件元信息（自动重载轮询用）：只读 metadata，不读正文。
+#[tauri::command]
+fn file_stat(path: String) -> Result<FileStatResult, String> {
+    let meta = fs::metadata(&path).map_err(|e| format!("Failed to stat file: {}", e))?;
+    let mtime_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    Ok(FileStatResult {
+        mtime_ms,
+        size: meta.len(),
+    })
+}
+
 #[tauri::command]
 fn read_binary_file(path: String) -> Result<String, String> {
     use base64::Engine as _;
@@ -2686,6 +2708,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             read_file,
+            file_stat,
             read_binary_file,
             save_file,
             save_binary_file,

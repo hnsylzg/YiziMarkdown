@@ -11,6 +11,7 @@ import ZenScrollIndicator from './components/ZenScrollIndicator'
 import ZenIcon from './components/ZenIcon'
 import { Loader2 } from 'lucide-react'
 import { invokeTauri, invokeTauriOrThrow } from './lib/tauri'
+import { startExternalFileSync } from './lib/externalFileSync'
 import {
   zenAllowedForLayout, zenEdgeRegionAt, pointInRect, shouldExitZenOnEscape,
   easeInOutCubic, ZEN_TIMING, zenEnterTotalMs, zenExitTotalMs,
@@ -1056,6 +1057,16 @@ function App() {
     }, 1200)
     return () => clearTimeout(timer)
   }, [activeTabId, checkRemoteVersion])
+
+  // 本地文件被外部程序修改后自动重载：干净的标签页静默更新；
+  // 有未保存修改时保留本地内容并提示（见 lib/externalFileSync.ts）。
+  const externalReloadConflict = useRef<(name: string) => void>(() => {})
+  useEffect(() => {
+    externalReloadConflict.current = (name) => {
+      showToast(t('app.fileChangedExternally', { name }), 3200)
+    }
+  }, [showToast, t])
+  useEffect(() => startExternalFileSync((name) => externalReloadConflict.current(name)), [])
 
   // 开发期调试入口：绕过 20 秒节流，立即校验当前标签页的云端版本。
   // 用法：DevTools 控制台执行 `__yiziCheckRemoteVersion()`（仅 dev 构建注册，生产会被摇掉）。

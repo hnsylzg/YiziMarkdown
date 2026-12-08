@@ -205,6 +205,9 @@
   /* 段落间距：主题可覆盖；缺失时也必须给默认值，否则主题的
      `margin: 0 0 var(--paragraph-spacing)` 会整条声明失效、段落间距塌成 0 */
   --paragraph-spacing: 1.5em;
+  /* 实时编辑栏的统一块间距：任意两个相邻顶层块之间只留这一份。
+     按基础字号计算（不随标题等行内 font-size 放大），默认 0.75 × 16px = 12px。 */
+  --live-block-gap: calc(0.75 * var(--font-size-base, 16px));
   --h1-color: var(--editor-h1, var(--editor-text));
   --h2-color: var(--editor-h2, var(--h1-color));
   --h3-color: var(--editor-h3, var(--h2-color));
@@ -1329,8 +1332,8 @@ a {
   min-width: 0;
 }
 
-/* 实时代码块：左右保持 1em，上下为 0.8em；外间距由
-   .cm-live-block--code 的透明边框另行提供。 */
+/* 实时代码块：左右保持 1em，上下为 0.8em（灰底内的留白）；
+   块与相邻块之间的外间距由实时装饰统一提供（--live-block-gap）。 */
 .cm-live-block--code pre {
   margin: 0;
 }
@@ -3630,7 +3633,7 @@ svg.markmap {
    元信息块与标题之间的空行会被折叠成 0 高，没有这份透明下边框就会贴在一起；
    background-clip: padding-box 让下边框区域不继承元信息块的淡背景。 */
 .cm-md-frontmatter-line.cm-md-frontmatter-line.cm-md-frontmatter-end {
-  border-bottom: 0.75em solid transparent;
+  border-bottom: var(--live-block-gap, calc(0.75 * var(--font-size-base, 16px))) solid transparent;
   background-clip: padding-box;
 }
 

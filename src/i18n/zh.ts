@@ -328,7 +328,7 @@ export const zh = {
     // 编辑器设置
     font: '字体',
     sourceMode: '源码',
-    previewMode: '预览模式',
+    previewMode: '可视化',
     searchLocalFonts: '搜索本地字体...',
     loadLocalFonts: '加载本地字体',
     localFontsHint: '仅在点击后读取并缓存到本地，避免进入设置时卡顿。',
@@ -339,7 +339,7 @@ export const zh = {
     lineHeight: '行高: {n}',
     diagramAlign: '图表 / 公式居中',
     imageAlign: '图片居中',
-    previewLayout: '预览排版',
+    previewLayout: '可视化排版',
     display: '显示',
     showLineNumbers: '显示行号',
     wordWrap: '自动换行',
@@ -605,6 +605,7 @@ export const zh = {
     toggleFullscreen: '切换全屏',
   },
   app: {
+    fileChangedExternally: '{name} 已在外部修改，已保留当前未保存的内容。',
     restoring: '正在恢复内容…',
     storageDegraded: '本地缓存空间不足：已停止缓存「已保存文件」的正文（磁盘上的文件不受影响），未保存的修改仍在缓存中。',
     storageLostUnsaved: '本地缓存写入失败，未保存的修改可能无法在重启后恢复，请立即按 Ctrl+S 保存。',

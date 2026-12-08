@@ -14,6 +14,7 @@ import { invokeTauri } from './tauri'
 import { THEME_CSS_STYLE_ID, USER_CSS_STYLE_ID, retargetThemeCss, normalizeUserCss } from './userCss'
 import { DEFAULT_THEME } from './themeOrder'
 import { registerThemeCss } from './themeColorMix'
+import { syncLiveThemeTokens } from './liveThemeTokens'
 
 /** 合成主题 id：内容 = 基底主题 + user.css（见模块头注释） */
 export const CUSTOM_THEME = 'custom'
@@ -86,6 +87,10 @@ export function commitThemeStyles(prepared: PreparedThemeStyles): void {
   // token（表头底色 / 目录底色 / 行内代码底色…）代入后无效，这里按当前主题算成
   // 真实 rgba 写回 :root 内联样式。现代引擎上空跑一次即返回。
   registerThemeCss(`${prepared.themeCss}\n${prepared.userCss}`)
+
+  // 主题的标题对齐/字重、粗体字重同步到实时栏（实时标题不是真 <h1>，
+  // `**粗体**` 也不是真 <strong>，主题的元素规则命中不了）。
+  syncLiveThemeTokens(prepared.theme)
 
   // 主题/用户 CSS 落位完成：通知依赖 computed 主题色的渲染器（Mermaid 等）重新取色。
   if (typeof window !== 'undefined') window.dispatchEvent(new Event('yizi-theme-css-ready'))

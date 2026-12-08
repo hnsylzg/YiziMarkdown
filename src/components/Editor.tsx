@@ -198,8 +198,18 @@ function buildEditorTheme(
   cursorStyle: 'text' | 'bold',
   liveContent = false,
 ): Extension {
-  // 源码栏用「编辑器字体」，实时编辑栏用「预览字体」；两者都由 App.tsx 写变量。
+  // 源码栏用「编辑器字体 / 字号 / 行高」，实时编辑栏用「预览字体 / 字号 / 行高」；
+  // 两者都由 App.tsx 写变量。实时栏与预览保持同一套正文规格，才是所见即所得。
   const contentFont = `var(--font-${liveContent ? 'preview' : 'editor'}, ${fontFamily})`
+  const contentFontSize = liveContent
+    ? `var(--preview-font-size, ${fontSize})`
+    : `var(--font-size-base, ${fontSize})`
+  const contentLineHeight = liveContent
+    ? `var(--preview-line-height, ${lineHeight})`
+    : `var(--line-height, ${lineHeight})`
+  // 实时栏内的 widget（公式行 / HTML 块等）也要跟随同一行高；
+  // 它们不能直接读 --line-height（那是源码栏的设置）。
+  const liveLineHeightVar = { '--live-line-height': contentLineHeight }
   return EditorView.theme({
     '&.cm-editor': {
       height: '100%',
@@ -208,9 +218,10 @@ function buildEditorTheme(
       overflow: 'auto',
     },
     '&': {
-      fontSize: `var(--font-size-base, ${fontSize})`,
+      fontSize: contentFontSize,
       fontFamily: contentFont,
-      lineHeight: `var(--line-height, ${lineHeight})`,
+      lineHeight: contentLineHeight,
+      ...(liveContent ? liveLineHeightVar : {}),
     },
     '.cm-content': {
       padding: '40px 60px',
@@ -238,7 +249,9 @@ function buildEditorTheme(
       },
     '.cm-line': {
       padding: '2px 0',
-      lineHeight: 'var(--line-height, 1.8)',
+      lineHeight: liveContent
+        ? 'var(--live-line-height, var(--line-height, 1.8))'
+        : 'var(--line-height, 1.8)',
     },
     // 行号 gutter 的高度由 CodeMirror 按行块同步，但文字默认从顶部起排；
     // `.cm-line` 有 2px 上内边距，行号不补同样的 padding 就会整体高 2px。
@@ -384,7 +397,7 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
   const searchInputRef = useRef<HTMLInputElement>(null)
   const [searchMatches, setSearchMatches] = useState<number>(0)
   const [searchIndex, setSearchIndex] = useState<number>(-1)
-  const { fontFamily, fontSize, lineHeight, currentTheme, showLineNumbers, wordWrap, spellCheck, liveAnimationMode, cursorStyle, mouseSpotlight, enabledPlugins, pluginConfigs, inlineAIShortcut, diagramAlign } = useSettingsStore()
+  const { fontFamily, previewFontFamily, fontSize, previewFontSize, lineHeight, previewLineHeight, currentTheme, showLineNumbers, wordWrap, spellCheck, liveAnimationMode, cursorStyle, mouseSpotlight, enabledPlugins, pluginConfigs, inlineAIShortcut, diagramAlign } = useSettingsStore()
   const layout = externalLayout ?? 'visual'
   const sourceOpen = isSourceOpen(layout)
   const visualOpen = isVisualOpen(layout)
@@ -1530,7 +1543,7 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
         history(),
         liveWrapCompartment.of(wordWrap ? EditorView.lineWrapping : []),
         liveThemeCompartment.of(
-          buildEditorTheme(fontFamily, String(fontSize), String(lineHeight), cursorStyle, true),
+          buildEditorTheme(previewFontFamily, String(previewFontSize), String(previewLineHeight), cursorStyle, true),
         ),
         drawSelection(),
         indentOnInput(),
@@ -1717,10 +1730,10 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
     if (!view) return
     view.dispatch({
       effects: liveThemeCompartment.reconfigure(
-        buildEditorTheme(fontFamily, String(fontSize), String(lineHeight), cursorStyle, true),
+        buildEditorTheme(previewFontFamily, String(previewFontSize), String(previewLineHeight), cursorStyle, true),
       ),
     })
-  }, [fontFamily, fontSize, lineHeight, cursorStyle, liveThemeCompartment])
+  }, [previewFontFamily, previewFontSize, previewLineHeight, cursorStyle, liveThemeCompartment])
 
   useEffect(() => {
     const view = liveViewRef.current

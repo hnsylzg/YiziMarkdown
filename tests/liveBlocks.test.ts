@@ -94,6 +94,24 @@ test('光标在公式块外时不加编辑内边距（渲染态不额外占高�
   assert.ok(!classes.some((c) => c.includes('cm-md-block-edit')), '渲染态不应有编辑内边距')
 })
 
+test('相邻行内公式（$a$$b$，中间无空格）仍按行内公式渲染', () => {
+  const doc = docOf('\n$xxx$$xxx$\n')
+  const state = EditorState.create({
+    doc,
+    selection: { anchor: doc.indexOf('这一段必须仍然可见') },
+    extensions: [markdown(), blockDecorField],
+  })
+  const blocks: Array<{ from: number; to: number }> = []
+  state.field(blockDecorField).between(0, doc.length, (from, to, value) => {
+    const spec = (value as { spec?: { widget?: unknown; block?: boolean } }).spec
+    if (spec?.widget && spec.block) blocks.push({ from, to })
+  })
+  assert.ok(
+    blocks.some((b) => doc.slice(b.from, b.to) === '$xxx$$xxx$'),
+    '两个紧邻的 $…$ 应整行替换成行内公式 widget，而不是保留源码',
+  )
+})
+
 test('HTML 容器跨空行：一个 blockquote widget 覆盖整段，而不是拆成多块', () => {
   const doc = docOf('\n<blockquote>\n第一段\n\n第二段\n</blockquote>\n\nEND\n')
   const state = EditorState.create({ doc, extensions: [markdown(), blockDecorField] })

@@ -16,6 +16,7 @@ import {
   deleteTableColumns,
   deleteTableRows,
   extendHtmlContainerBlock,
+  extractFencedCode,
   inSpans,
   inlineCodeSpans,
   inlineIframeSpan,
@@ -33,11 +34,13 @@ import {
   parseTableAlignments,
   parseTableRow,
   planListLine,
+  quotePrefixOf,
   sanitizeInlineStyle,
   setTableColumnAlign,
   sortTableRows,
   splitInlineMath,
   stripInlineMarkers,
+  stripQuotePrefix,
   TOC_LINE_RE,
 } from '../src/lib/liveSyntax.ts'
 
@@ -384,6 +387,50 @@ test('planListLine：无序列表记号按行计算，缩进保留', () => {
   assert.equal(planListLine('', false), null)
 })
 
+test('quotePrefixOf / stripQuotePrefix：引用前缀长度与层数', () => {
+  assert.deepEqual(quotePrefixOf('> 文本'), { length: 2, depth: 1 })
+  assert.deepEqual(quotePrefixOf('> > 文本'), { length: 4, depth: 2 })
+  assert.deepEqual(quotePrefixOf('  >  文本'), { length: 4, depth: 1 })
+  assert.deepEqual(quotePrefixOf('文本'), { length: 0, depth: 0 })
+  assert.equal(stripQuotePrefix('> `code`'), '`code`')
+  assert.equal(stripQuotePrefix('> > x'), 'x')
+  assert.equal(stripQuotePrefix('没有引用'), '没有引用')
+})
+
+test('extractFencedCode：普通围栏 / 引用围栏 / 无闭合', () => {
+  assert.deepEqual(extractFencedCode(['```js', 'const a = 1', '```']), {
+    lang: 'js',
+    code: 'const a = 1',
+  })
+  // 引用里的围栏：内容不能带 `> `，闭合围栏不能算进代码
+  assert.deepEqual(extractFencedCode(['> ```js', '> const answer = 42', '> ```'], true), {
+    lang: 'js',
+    code: 'const answer = 42',
+  })
+  assert.deepEqual(extractFencedCode(['> ```', '> a'], true), { lang: '', code: 'a' })
+  assert.deepEqual(extractFencedCode(['```', '```']), { lang: '', code: '' })
+  // 非引用块不能剥行首 `>`：代码内容本身就可能以 `>` 开头
+  assert.deepEqual(extractFencedCode(['```', '> output', '```']), {
+    lang: '',
+    code: '> output',
+  })
+})
+
+test('extractFencedCode：列表缩进的围栏按容器缩进剥离', () => {
+  // 列表项里的围栏带 4 格容器缩进：语言要识别、闭合围栏不进内容、
+  // 内容行剥掉同一层容器缩进（多出来的缩进保留）。
+  assert.deepEqual(
+    extractFencedCode(['    ```python', '    r = 5', '      area = r', '    ```']),
+    { lang: 'python', code: 'r = 5\n  area = r' },
+  )
+})
+
+test('planListLine：有序列表的编号范围（含点号与空格，正文据此对齐）', () => {
+  assert.deepEqual(planListLine('1. 第一项', false)?.marker, { from: 0, to: 3 })
+  assert.deepEqual(planListLine('10. 第十项', false)?.marker, { from: 0, to: 4 })
+  assert.deepEqual(planListLine('   12) 项目', false)?.marker, { from: 3, to: 7 })
+})
+
 test('planListLine：引用块里的列表按 > 前缀偏移', () => {
   const quoteBullet = planListLine('> - 引用项', false)
   assert.equal(quoteBullet?.kind, 'bullet')
@@ -467,9 +514,9 @@ test('planListLine：有序任务保留编号，只隐藏 [ ]', () => {
   assert.deepEqual(here?.marker, { from: 3, to: 7 })
   assert.equal(here?.checkbox, null)
 
-  // 普通有序列表：编号本身就是源码的一部分，没有可隐藏的记号
+  // 普通有序列表：编号范围交给渲染层换成固定宽度的编号槽
   const ordered = planListLine('12. 普通项', false)
   assert.equal(ordered?.kind, 'ordered')
-  assert.equal(ordered?.marker, null)
+  assert.deepEqual(ordered?.marker, { from: 0, to: 4 })
   assert.equal(ordered?.checkbox, null)
 })

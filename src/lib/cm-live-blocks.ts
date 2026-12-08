@@ -23,6 +23,7 @@ import { fitLiveMarkmapHeight, renderMarkmapInto } from '../renderers/markmap.ts
 import { sanitizeUserHtml } from './htmlSanitize.ts'
 import { createIframeSlot } from './iframeOverlay.ts'
 import { blockEditPad } from './cm-live-edit-pad.ts'
+import { LIVE_BLOCK_GAP } from './liveBlockGaps.ts'
 import { createContentCache, type ContentCache } from './contentCache.ts'
 import { renderKatexToString } from '../renderers/katex.ts'
 import { readThemePalette } from './themePalette.ts'
@@ -32,6 +33,7 @@ import {
   analyzeFootnotes,
   collectHeadings,
   extendHtmlContainerBlock,
+  extractFencedCode,
   deleteTableColumns,
   deleteTableRows,
   insertTableColumn,
@@ -43,9 +45,12 @@ import {
   parseReferenceDefinition,
   parseTableAlignments,
   parseTableRow,
+  quotePrefixOf,
+  QUOTE_PAD_PX,
   setTableColumnAlign,
   sortTableRows,
   splitInlineMath,
+  stripQuotePrefix,
   TOC_LINE_RE,
   type FootnoteAnalysis,
   type TableAlign,
@@ -459,16 +464,31 @@ async function renderInlineRich(text: string): Promise<string> {
 
 class KatexInlineLineWidget extends WidgetType {
   private _lineText: string
-  constructor(lineText: string, private readonly pos: number) {
+  private _content: string
+  constructor(
+    lineText: string,
+    private readonly pos: number,
+    /** 引用层数（0 = 普通行）：整行被替换后仍要保留引用样式 */
+    private readonly quoteDepth: number = 0,
+  ) {
     super()
     this._lineText = lineText
+    // 引用行只渲染 `> ` 之后的内容；否则 `>` 会作为普通字符显示在正文里。
+    this._content = quoteDepth > 0 ? stripQuotePrefix(lineText) : lineText
   }
-  eq(other: KatexInlineLineWidget): boolean { return other._lineText === this._lineText && other.pos === this.pos }
+  eq(other: KatexInlineLineWidget): boolean {
+    return other._lineText === this._lineText && other.pos === this.pos &&
+      other.quoteDepth === this.quoteDepth
+  }
   private _view: EditorView | null = null
   toDOM(view: EditorView): HTMLElement {
     this._view = view
     const wrap = document.createElement('div')
     wrap.className = 'cm-live-block cm-live-block--katex-inline-line'
+    if (this.quoteDepth > 0) {
+      wrap.classList.add('cm-md-quote-line', `cm-md-quote-d${this.quoteDepth}`)
+      wrap.style.paddingLeft = `${QUOTE_PAD_PX[this.quoteDepth]}px`
+    }
     revealSourceOnClick(wrap, view, this.pos)
     const cached = inlineRichHtmlCache.peek(this._lineText)
     if (cached) wrap.innerHTML = cached
@@ -477,11 +497,11 @@ class KatexInlineLineWidget extends WidgetType {
   }
   private async renderLine(el: HTMLElement): Promise<void> {
     try {
-      const html = await renderInlineRich(this._lineText)
+      const html = await renderInlineRich(this._content)
       inlineRichHtmlCache.set(this._lineText, html)
       el.innerHTML = html
     } catch (e) {
-      el.textContent = this._lineText
+      el.textContent = this._content
     }
     this._view?.requestMeasure()
   }
@@ -603,7 +623,7 @@ class HtmlBlockWidget extends WidgetType {
       // CodeMirror 的 .cm-content 是 pre-wrap；不关掉会把 HTML 源码里的换行都渲染出来
       'white-space:normal',
       'font-size:inherit',
-      'line-height:var(--line-height, 1.6)',
+      'line-height:var(--live-line-height, var(--line-height, 1.6))',
       'color:var(--editor-text)',
     ].join(';')
     body.innerHTML = safe
@@ -670,16 +690,30 @@ class CodeBlockWidget extends WidgetType {
     private readonly pos: number,
     /** 点击后光标落点：围栏代码块用第一条代码行，避免头尾 ``` 被一起显形 */
     private readonly contentPos: number,
+    /** 引用层数（0 = 普通代码块）：渲染时保留引用竖条 / 底色 */
+    private readonly quoteDepth: number = 0,
+    /** 所在列表的嵌套深度（0 = 不在列表里）：正文缩进 2em × depth */
+    private readonly listDepth: number = 0,
+    /** 上下紧贴非空行时自带外留白（容器块内部拿不到顶层块段距） */
+    private readonly padTop: boolean = false,
+    private readonly padBottom: boolean = false,
   ) { super() }
 
   eq(other: CodeBlockWidget): boolean {
     return other.code === this.code && other.lang === this.lang &&
-      other.pos === this.pos && other.contentPos === this.contentPos
+      other.pos === this.pos && other.contentPos === this.contentPos &&
+      other.quoteDepth === this.quoteDepth && other.listDepth === this.listDepth &&
+      other.padTop === this.padTop && other.padBottom === this.padBottom
   }
 
   toDOM(view: EditorView): HTMLElement {
     const wrap = document.createElement('div')
     wrap.className = 'cm-live-block cm-live-block--code'
+    // 列表里的代码块缩进到列表正文起点（与列表文字对齐）。
+    if (this.listDepth > 0) wrap.style.marginLeft = `${this.listDepth * 2}em`
+    // 紧邻内容的留白交给外层（见下方 code-space）：
+    // 不能再给灰底本身加透明边框 —— 0.5em 边框大于圆角半径，
+    // background-clip: padding-box 会把对应的两个圆角削成直角。
 
     const pre = document.createElement('pre')
     pre.className = 'hljs'
@@ -693,7 +727,6 @@ class CodeBlockWidget extends WidgetType {
     )
     pre.appendChild(codeEl)
     wrap.appendChild(pre)
-    revealSourceOnClick(wrap, view, this.contentPos)
 
     const actions = document.createElement('div')
     actions.className = 'code-block-actions'
@@ -745,7 +778,28 @@ class CodeBlockWidget extends WidgetType {
       label.textContent = this.lang
       wrap.appendChild(label)
     }
-    return wrap
+    // 紧邻内容时的外留白放在独立外层：灰底（含圆角）始终完整绘制，
+    // 不会因为透明边框裁剪掉某两个角。
+    let root: HTMLElement = wrap
+    if (this.padTop || this.padBottom) {
+      const spacer = document.createElement('div')
+      spacer.className = 'cm-live-block--code-space'
+      if (this.padTop) spacer.style.borderTop = '0.5em solid transparent'
+      if (this.padBottom) spacer.style.borderBottom = '0.5em solid transparent'
+      spacer.appendChild(wrap)
+      root = spacer
+    }
+    if (this.quoteDepth > 0) {
+      // 引用里的代码块：外层补引用底色 / 竖条与左缩进，代码框仍保持自己的灰底。
+      const host = document.createElement('div')
+      host.className = `cm-live-block--quote-code cm-md-quote-line cm-md-quote-d${this.quoteDepth}`
+      host.style.paddingLeft = `${QUOTE_PAD_PX[this.quoteDepth]}px`
+      host.appendChild(root)
+      revealSourceOnClick(host, view, this.contentPos)
+      return host
+    }
+    revealSourceOnClick(root, view, this.contentPos)
+    return root
   }
 
   ignoreEvent(): boolean { return true }
@@ -1183,7 +1237,10 @@ class EditableTableWidget extends WidgetType {
     style.textContent = `
       .table-wrap {
         position: relative;
-        padding: 20px 20px 20px 24px;
+        /* 上下留与文本行内边距一致的 2px；左右不再预留手柄/加号的空间 ——
+           行/列手柄与本页「+」窄条都浮在表格外侧的正文边距里，
+           表格本身和段落左对齐（此前左右各留 24/20px，表格整体看起来缩进）。 */
+        padding: 2px 0;
       }
       table { border-collapse: collapse; width: 100%; margin: 0; table-layout: auto; }
       th, td {
@@ -2595,6 +2652,13 @@ function buildBlockDecorations(state: EditorState): DecorationSet {
     lang: string
     code: string
     fenced: boolean
+    /** 引用层数（0 = 普通代码块） */
+    quoteDepth: number
+    /** 所在列表的嵌套深度（0 = 不在列表里）；正文缩进 = 2em × depth */
+    listDepth: number
+    /** 上方/下方紧贴非空行（没有空行分隔）：需要自带外留白 */
+    padTop: boolean
+    padBottom: boolean
   }
   const codeBlocks: LiveCodeBlock[] = []
   const codeLines = new Set<number>()
@@ -2617,28 +2681,53 @@ function buildBlockDecorations(state: EditorState): DecorationSet {
       if (htmlBlockLines.has(start)) return
 
       const fenced = node.name === 'FencedCode'
+      // 引用里的围栏代码：每行都带 `> ` 前缀，提取内容 / 识别围栏 / 语言
+      // 都必须先剥掉，否则代码里会原样出现 `> `，闭合围栏还会被当成代码。
+      const quoteDepth = quotePrefixOf(doc.line(start).text).depth
+      // 代码块在列表项里：正文缩进到 2em × 嵌套深度（与列表正文对齐）。
+      // 列表/引用是「容器块」，内部边界拿不到顶层块段距 —— 上下紧贴内容时
+      // 由代码块自己的透明边框补一份留白。
+      let listDepth = 0
+      for (let p = node.node.parent; p; p = p.parent) {
+        if (p.name === 'BulletList' || p.name === 'OrderedList') listDepth++
+      }
+      const isBlankish = (ln: number) => stripQuotePrefix(doc.line(ln).text).trim() === ''
+      const padTop = (listDepth > 0 || quoteDepth > 0) && start > 1 && !isBlankish(start - 1)
+      const padBottom = (listDepth > 0 || quoteDepth > 0) && end < doc.lines && !isBlankish(end + 1)
       let lang = ''
       let code = ''
       if (fenced) {
-        const open = /^\s{0,3}(`{3,}|~{3,})\s*([^\s`~]*)/.exec(doc.line(start).text)
-        lang = (open?.[2] || '').trim()
-        let contentEnd = end
-        if (end > start && /^\s{0,3}(`{3,}|~{3,})\s*$/.test(doc.line(end).text)) contentEnd = end - 1
-        const parts: string[] = []
-        for (let ln = start + 1; ln <= contentEnd; ln++) {
-          if (fn.continuationLines.has(ln - 1)) continue
-          parts.push(doc.line(ln).text)
+        // 原始围栏行（含引用前缀）；内容提取统一交给 extractFencedCode，
+        // 避免「引用里的代码带着 > 、闭合围栏被当代码」再次出现。
+        const rawLines: string[] = [doc.line(start).text]
+        for (let ln = start + 1; ln <= end; ln++) {
+          if (ln !== end && fn.continuationLines.has(ln - 1)) continue
+          rawLines.push(doc.line(ln).text)
         }
-        code = parts.join('\n')
+        const extracted = extractFencedCode(rawLines, quoteDepth > 0)
+        lang = extracted.lang
+        code = extracted.code
       } else {
         const parts: string[] = []
         for (let ln = start; ln <= end; ln++) {
           if (fn.continuationLines.has(ln - 1)) continue
-          parts.push(doc.line(ln).text.replace(/^(?: {1,4}|\t)/, ''))
+          const raw = doc.line(ln).text
+          const line = quoteDepth > 0 ? stripQuotePrefix(raw) : raw
+          parts.push(line.replace(/^(?: {1,4}|\t)/, ''))
         }
         code = parts.join('\n')
       }
-      codeBlocks.push({ start, end, lang: lang.split(/[\s{]/)[0], code, fenced })
+      codeBlocks.push({
+        start,
+        end,
+        lang: lang.split(/[\s{]/)[0],
+        code,
+        fenced,
+        quoteDepth,
+        listDepth,
+        padTop,
+        padBottom,
+      })
     },
   })
 
@@ -2676,6 +2765,10 @@ function buildBlockDecorations(state: EditorState): DecorationSet {
         block.lang,
         doc.line(block.start).from,
         doc.line(contentLine).from,
+        block.quoteDepth,
+        block.listDepth,
+        block.padTop,
+        block.padBottom,
       ),
       block: true,
     }).range(doc.line(block.start).from, doc.line(block.end).to))
@@ -2729,6 +2822,7 @@ function buildBlockDecorations(state: EditorState): DecorationSet {
     const singleMatch = line.text.match(/^(?:\s*(?:[-*+]|\d+\.\s))?\s*\$\$(.+?)\$\$\s*$/)
     if (singleMatch) {
       markLine(i)
+      consumed.add(i)
       if (isCaretInside(i, i)) {
         // 编辑态源码可见：与渲染态公式块一样的左右/上下内边距。
         ranges.push(...blockEditPad(line.from, true, true))
@@ -2792,15 +2886,21 @@ function buildBlockDecorations(state: EditorState): DecorationSet {
     if (fn.continuationLines.has(i - 1)) continue
     const line = doc.line(i)
     const text = line.text
-    // 跳过含有 $$ 块级标记的行（由块级公式检测处理）
-    if (/\$\$/.test(text)) continue
+    // 引用行只按 `> ` 之后的内容判断公式；渲染时也要把前缀剥掉，
+    // 否则整行 widget 会把 `>` 当正文显示、并丢掉引用竖条。
+    const quote = quotePrefixOf(text)
+    const content = quote.depth > 0 ? text.slice(quote.length) : text
+    // 跳过块级公式占用的行（由上面的 $$ 检测处理）。
+    // 不能只按「行内含 $$」判断：`$a$$b$` 是两个紧邻的行内公式，
+    // 中间的 `$$` 不是块级标记，按整行含 `$$` 跳过会让这一行始终不渲染。
+    if (consumed.has(i)) continue
     // 独占一行的图片由 ImageWidget 处理
-    if (parseImageMarkdown(text)) continue
-    if (!splitInlineMath(text)) continue
+    if (parseImageMarkdown(content)) continue
+    if (!splitInlineMath(content)) continue
     markLine(i)
     if (i >= curLineStart && i <= curLineEnd) continue
     ranges.push(Decoration.replace({
-      widget: new KatexInlineLineWidget(text, line.from),
+      widget: new KatexInlineLineWidget(text, line.from, quote.depth),
       block: true,
     }).range(line.from, line.to))
   }
@@ -2949,7 +3049,8 @@ function buildBlockDecorations(state: EditorState): DecorationSet {
 export const liveThemeChanged = StateEffect.define<number>()
 let liveThemeEpoch = 0
 
-const blockDecorField = StateField.define<DecorationSet>({
+/** 供 cm-live-render 判断哪些源码行被块级 widget 替换（段距不能贴在这些行上）。 */
+export const blockDecorField = StateField.define<DecorationSet>({
   create(state) { return buildBlockDecorations(state) },
   update(deco, tr) {
     const themeEffect = tr.effects.find((e) => e.is(liveThemeChanged))
@@ -3004,7 +3105,9 @@ const liveBlocksTheme = EditorView.theme({
   // padding 在 rect 内 ⇒ 间距进入高度图，posAtCoords 命中准确。
   '.cm-live-block': {
     margin: '0',
-    padding: '0.6em 0',
+    // 上下 2px 与 .cm-line 的行内边距对齐（块间距由 cm-live-render 统一提供），
+    // 这样 widget 与文本行之间的空隙和段落之间完全一致。
+    padding: '2px 0',
     cursor: 'var(--cursor-text, text)',
   },
   // 元信息属性面板（widget 本体在 cm-properties.ts，内部样式走 Shadow DOM）。
@@ -3014,7 +3117,7 @@ const liveBlocksTheme = EditorView.theme({
   // 同上：margin 改 padding（间距进入高度图，点击命中不错位）。
   '.cm-live-block--properties': {
     margin: '0',
-    padding: '0 0 0.75em',
+    padding: `0 0 ${LIVE_BLOCK_GAP}`,
     cursor: 'default',
   },
   '.cm-live-block--image img': {
@@ -3071,10 +3174,11 @@ const liveBlocksTheme = EditorView.theme({
     fontWeight: '600',
   },
   // Table — matches preview mode styles
-  // 表格宿主不再叠 base .cm-live-block 的上下 padding：
-  // Shadow DOM 的 .table-wrap 已有 20px 内边距，二者相加会让表格上方空出一大截。
+  // 表格宿主留 2px（与文本行内边距一致）；Shadow DOM 的 .table-wrap 也只保留
+  // 同样的上下 2px。左右不再预留手柄空间 —— 行/列手柄与「+」窄条浮在
+  // 正文左右边距里，表格本身与段落左对齐。
   '.cm-live-block--table': {
-    padding: '0',
+    padding: '2px 0',
   },
   '.cm-live-block--table table': {
     borderCollapse: 'collapse',
@@ -3093,7 +3197,7 @@ const liveBlocksTheme = EditorView.theme({
   // Mermaid：只在设置/主题给出 --diagram-align 时覆盖；未设置时保留原有排版。
   '.cm-live-block--mermaid': {
     textAlign: 'var(--diagram-align)',
-    padding: '0.5em',
+    padding: '2px 0.5em',
     overflow: 'auto',
   },
   '.cm-live-block--mermaid svg': {
@@ -3103,7 +3207,7 @@ const liveBlocksTheme = EditorView.theme({
     marginInline: 'var(--diagram-margin-inline)',
   },
   '.cm-live-block--katex': {
-    padding: '0.8em 1em',
+    padding: '2px 1em',
     textAlign: 'var(--diagram-align, center)',
     overflow: 'visible',
   },
@@ -3120,9 +3224,11 @@ const liveBlocksTheme = EditorView.theme({
     fontStyle: 'italic',
     fontSize: '0.85em',
   },
+  // 行内公式行按普通文本行的行盒与内边距渲染：同一段里的下一行前面
+  // 不能多出块间距（它与普通行的差别此前是 17px 前 / 5px 后）。
   '.cm-live-block--katex-inline-line': {
-    padding: '0.2em 0',
-    lineHeight: '1.6',
+    padding: '2px 0',
+    lineHeight: 'var(--live-line-height, var(--line-height, 1.8))',
     overflow: 'visible',
     '& .katex': {
       fontSize: '1em',
@@ -3141,16 +3247,24 @@ const liveBlocksTheme = EditorView.theme({
     color: 'var(--editor-accent)',
     fontStyle: 'italic',
   },
+  // 引用里的代码块：外层只负责引用底色 / 竖条与左缩进，代码框保持自己的灰底。
+  // 引用样式带斜体，代码必须拉回正体。
+  '.cm-live-block--quote-code.cm-live-block--quote-code': {
+    margin: '0',
+    fontStyle: 'normal',
+    cursor: 'var(--cursor-text, text)',
+  },
+  // 代码块紧邻内容时的外留白外壳：只放透明边框，灰底在里面的 .cm-live-block--code。
+  '.cm-live-block--code-space': {
+    margin: '0',
+    padding: '0',
+  },
   // 代码块：高亮 + 复制按钮（复用预览那套 .hljs / .code-block-* 全局样式）
   '.cm-live-block--code': {
     position: 'relative',
-    // 上下各留 0.5em 外间距；用透明边框而不是 padding，并配合
-    // background-clip: padding-box，让灰色代码块背景只包住代码本身，
-    // 不把外间距也涂灰。空行折叠在代码块相邻处不再叠一份段距。
-    padding: '0',
-    borderTop: '0.5em solid transparent',
-    borderBottom: '0.5em solid transparent',
-    backgroundClip: 'padding-box',
+    // 上下 2px 与文本行内边距对齐；块间距（--live-block-gap）由
+    // cm-live-render 统一提供，这里不再自带透明外间距，避免叠加。
+    padding: '2px 0',
     overflow: 'hidden',
     borderRadius: 'var(--radius-md)',
     backgroundColor: 'var(--code-block-bg)',
