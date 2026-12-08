@@ -973,12 +973,12 @@ function buildDecorations(view: EditorView): DecorationSet {
           if (hasAncestor(node.node, 'Image')) return
           if (nTo > nFrom) {
             let hideTo = nTo
-            if (name === 'HeaderMark') {
-              const line = view.state.doc.lineAt(nFrom)
-              if (line.from === nFrom && nTo - nFrom <= 6) {
-                const after = view.state.doc.sliceString(nTo, Math.min(nTo + 1, view.state.doc.length))
-                if (after === ' ') hideTo = nTo + 1
-              }
+            if (name === 'HeaderMark' && nTo - nFrom <= 6) {
+              // 标题标记后面紧跟的空格也要一起藏掉。之前要求标记在行首
+              // （line.from === nFrom），引用里的 `> # 标题` 不满足条件，空格
+              // 留在正文前，所有标题都会比正文多缩进一个字宽。
+              const after = view.state.doc.sliceString(nTo, Math.min(nTo + 1, view.state.doc.length))
+              if (after === ' ') hideTo = nTo + 1
             }
             // 始终添加隐藏标记
             ranges.push(hideDeco.range(nFrom, hideTo))
@@ -1405,24 +1405,176 @@ export const liveEditHighlightStyle = HighlightStyle.define([
   { tag: t.attributeValue, color: 'var(--code-string)' },
 ])
 
-/**
- * 引用左侧竖条：每层引用一条，画在主题 blockquote 的 margin 之后；
- * 位置 / 宽度 / 颜色来自 themeLoader 同步的 --live-quote-* 变量。
- * 变量尚未写入时保持旧的 3px 竖条、18px 层级间距。
- */
-function quoteBarGradient(depth: number): string {
-  const offset = 'var(--live-quote-bar-offset, 0px)'
-  const unit = 'var(--live-quote-left-unit, 18px)'
-  const width = 'var(--live-quote-bar-w, 3px)'
-  const color = 'var(--live-quote-bar, var(--code-quote-bar))'
-  const stops: string[] = []
-  for (let k = 0; k < depth; k++) {
-    const start = `calc(${offset} + ${k} * ${unit})`
-    const end = `calc(${offset} + ${k} * ${unit} + ${width})`
-    stops.push(`transparent ${start}`, `${color} ${start}`, `${color} ${end}`, `transparent ${end}`)
-  }
-  return `linear-gradient(to right, ${stops.join(', ')})`
+interface QuoteOverlayBox {
+  /** 0 = 最外层引用，1 = 二级引用…… */
+  level: number
+  top: number
+  height: number
+  left: number
+  width: number
 }
+
+/** 找到位置所在的行元素；虚拟化/未渲染时返回 null，避免拿到邻近行的错误几何。 */
+function lineElementAt(view: EditorView, pos: number): HTMLElement | null {
+  let node: Node | null
+  try { node = view.domAtPos(pos).node } catch { return null }
+  while (node) {
+    if (node instanceof HTMLElement && node.classList.contains('cm-line')) {
+      try {
+        if (view.posAtDOM(node) === pos) return node
+      } catch { /* fall through */ }
+      return null
+    }
+    node = node.parentNode
+  }
+  return null
+}
+
+/**
+ * 收集每个 Blockquote 节点对应的块级盒子。
+ *
+ * 这里用的是**真实块级盒模型**：一个引用层级一个盒子，盒子的左边框就是主题
+ * blockquote 的左边框，盒子高度从该引用首行覆盖到末行。圆角由浏览器沿盒子
+ * 连续绘制 —— 外层引用圆角、嵌套引用的内层也各自圆角，不再需要逐行拼背景。
+ */
+function collectQuoteOverlayBoxes(view: EditorView): QuoteOverlayBox[] {
+  const doc = view.state.doc
+  const scroller = view.scrollDOM
+  const scrollerRect = scroller.getBoundingClientRect()
+  const scrollLeft = scroller.scrollLeft
+  const scrollTop = scroller.scrollTop
+  const rootStyle = getComputedStyle(document.documentElement)
+  const px = (name: string, fallback: number) => {
+    const n = Number.parseFloat(rootStyle.getPropertyValue(name))
+    return Number.isFinite(n) ? n : fallback
+  }
+  const barOffset = px('--live-quote-bar-offset', 0)
+  // 首层沿用主题缩进，但嵌套层级之间用应用固定的 18px 步长
+  // （--live-quote-step）—— 主题没有「每级缩进」这个量。
+  const step = px('--live-quote-step', 18)
+  const rightUnit = px('--live-quote-right-unit', 0)
+  const marginRight = px('--live-quote-margin-right', 0)
+  const contentRect = view.contentDOM.getBoundingClientRect()
+  const contentPaddingTop = Number.parseFloat(getComputedStyle(view.contentDOM).paddingTop) || 0
+  // lineBlock 坐标以内容 border box 为原点且不含 content padding；换算成
+  // scroller 内容坐标后，才能和覆盖层的绝对定位对齐。
+  const contentTop = contentRect.top - scrollerRect.top + scrollTop + contentPaddingTop
+
+  const boxes: QuoteOverlayBox[] = []
+  syntaxTree(view.state).iterate({
+    enter(node) {
+      if (node.name !== 'Blockquote') return
+      let level = 0
+      for (let p = node.node.parent; p; p = p.parent) {
+        if (p.name === 'Blockquote') level++
+      }
+      // lezer 的 Blockquote 节点可能把下一行的外层 `>` 也算进范围（嵌套引用
+      // 结束时尤其明显）。按行的实际引用层级裁掉首尾不属于本层的行。
+      const requiredDepth = level + 1
+      const rawStartLn = doc.lineAt(node.from).number
+      const rawEndLn = doc.lineAt(Math.min(node.to, doc.length)).number
+      let endLn = rawEndLn
+      while (endLn > rawStartLn && quoteDepthOf(doc.line(endLn).text) < requiredDepth) endLn--
+      let startLn = rawStartLn
+      while (startLn < endLn && quoteDepthOf(doc.line(startLn).text) < requiredDepth) startLn++
+      const startLine = doc.line(startLn)
+      const endLine = doc.line(endLn)
+      const startEl = lineElementAt(view, startLine.from)
+      const endEl = lineElementAt(view, endLine.from)
+      // 围栏代码/公式等整块被 widget 替换的行没有 .cm-line：用行块几何兜底，
+      // 否则「引用里带代码块」的整个引用盒子会消失。
+      const geomEl = startEl ?? endEl
+      if (!geomEl) return
+      // 行盒可能带透明段距边框（.cm-md-block-gap*）：那属于块与块之间的留白，
+      // 不应画进引用盒子的背景/竖条里。从行盒几何里扣掉。
+      let top: number
+      if (startEl) {
+        const sr = startEl.getBoundingClientRect()
+        const startBorder = Number.parseFloat(getComputedStyle(startEl).borderTopWidth) || 0
+        top = sr.top + startBorder - scrollerRect.top + scrollTop
+      } else {
+        top = contentTop + view.lineBlockAt(startLine.from).top
+      }
+      let bottom: number
+      if (endEl) {
+        const er = endEl.getBoundingClientRect()
+        const endBorder = Number.parseFloat(getComputedStyle(endEl).borderBottomWidth) || 0
+        bottom = er.bottom - endBorder - scrollerRect.top + scrollTop
+      } else {
+        bottom = contentTop + view.lineBlockAt(endLine.from).bottom
+      }
+      if (!(bottom > top)) return
+      const gr = geomEl.getBoundingClientRect()
+      const lineLeft = gr.left - scrollerRect.left + scrollLeft
+      const lineWidth = gr.width
+      // 第 0 层用主题的 margin；之后每层只偏移固定的 18px 步长。
+      const levelOffset = level === 0 ? 0 : level * step
+      const left = lineLeft + barOffset + levelOffset
+      const width = lineWidth - (barOffset + levelOffset) - (level * rightUnit + marginRight)
+      if (!(width > 0)) return
+      boxes.push({ level, top, height: bottom - top, left, width })
+    },
+  })
+  return boxes
+}
+
+function renderQuoteOverlayBoxes(layer: HTMLElement, boxes: QuoteOverlayBox[]): void {
+  while (layer.childElementCount > boxes.length) layer.lastElementChild?.remove()
+  for (let i = 0; i < boxes.length; i++) {
+    let box = layer.children[i] as HTMLElement | undefined
+    if (!box) {
+      box = document.createElement('div')
+      box.className = 'cm-md-quote-overlay'
+      layer.appendChild(box)
+    }
+    const b = boxes[i]
+    box.style.top = `${b.top}px`
+    box.style.left = `${b.left}px`
+    box.style.width = `${b.width}px`
+    box.style.height = `${b.height}px`
+  }
+}
+
+/**
+ * 引用覆盖层：盒子在文本下方，逐行文本仍由 CodeMirror 渲染和编辑。
+ * 盒子只负责背景 + 左边框 + 圆角，因此浏览器按真实块级盒子绘制连续圆角。
+ */
+const quoteOverlayPlugin = ViewPlugin.fromClass(class {
+  private readonly layer: HTMLDivElement
+  private pending = false
+  private readonly onThemeReady = () => this.schedule()
+
+  constructor(private readonly view: EditorView) {
+    this.layer = document.createElement('div')
+    this.layer.className = 'cm-md-quote-overlay-layer'
+    this.layer.setAttribute('aria-hidden', 'true')
+    view.scrollDOM.appendChild(this.layer)
+    window.addEventListener('yizi-theme-css-ready', this.onThemeReady)
+    this.schedule()
+  }
+
+  update(_update: ViewUpdate) {
+    // 文档/选区/视口/行高变化都可能改变盒子几何；requestMeasure 会合并到一帧。
+    this.schedule()
+  }
+
+  private schedule() {
+    if (this.pending) return
+    this.pending = true
+    this.view.requestMeasure({
+      read: (view) => collectQuoteOverlayBoxes(view),
+      write: (boxes) => {
+        this.pending = false
+        renderQuoteOverlayBoxes(this.layer, boxes)
+      },
+    })
+  }
+
+  destroy() {
+    window.removeEventListener('yizi-theme-css-ready', this.onThemeReady)
+    this.layer.remove()
+  }
+})
 
 export const liveEditTheme = EditorView.theme({
   '.cm-line': { fontVariantLigatures: 'none' },
@@ -1462,22 +1614,58 @@ export const liveEditTheme = EditorView.theme({
     padding: '0 0.2em', borderRadius: '3px',
   },
   '.cm-md-link': { color: 'var(--code-link)', textDecoration: 'underline', textUnderlineOffset: '2px' },
-  // 引用竖条用背景渐变画（而不是每行一条 border-left）：
-  //  · 嵌套引用可以在同一行画出 2~4 根竖条，位置与预览的嵌套层级一致；
-  //  · 引用结束后的透明段距不会把竖条拉长（背景会按 background-clip 裁掉）。
+  // 引用背景 / 左边框 / 圆角由 quoteOverlayPlugin 的块级覆盖层绘制。
+  // 覆盖层在文本下方（z-index），引用行只负责文字排版，不再画底色或竖条。
   // 文本内边距只在「引用前缀已隐藏」时由 .cm-md-quote-line-pad-N 提供；
   // 光标行保留 `> ` 源码，由源码本身缩进，不再叠加 padding。
   '.cm-md-quote-line': {
+    position: 'relative',
+    zIndex: '1',
     color: 'var(--live-quote-fg, var(--code-quote-fg))',
     fontStyle: 'var(--live-quote-font-style, italic)',
     fontWeight: 'var(--live-quote-weight, 400)',
     textAlign: 'var(--live-quote-align, start)',
-    backgroundColor: 'var(--live-quote-bg, var(--code-quote-bg))',
   },
-  '.cm-md-quote-d1': { backgroundImage: quoteBarGradient(1) },
-  '.cm-md-quote-d2': { backgroundImage: quoteBarGradient(2) },
-  '.cm-md-quote-d3': { backgroundImage: quoteBarGradient(3) },
-  '.cm-md-quote-d4': { backgroundImage: quoteBarGradient(4) },
+  // 引用里的标题保留标题自己的字重，但**对齐跟随引用正文**：主题的 h1 居中
+  // 规则只用于普通标题，引用里如果也居中会让标题离竖条忽远忽近。标题与正文
+  // 共用同一条左边线（以及同一套引用缩进）。
+  '.cm-md-quote-line.cm-md-heading-line-1': {
+    fontWeight: 'var(--live-heading-weight-1, 700)',
+    fontStyle: 'var(--live-quote-heading-font-style-1, normal)',
+  },
+  '.cm-md-quote-line.cm-md-heading-line-2': {
+    fontWeight: 'var(--live-heading-weight-2, 700)',
+    fontStyle: 'var(--live-quote-heading-font-style-2, normal)',
+  },
+  '.cm-md-quote-line.cm-md-heading-line-3': {
+    fontWeight: 'var(--live-heading-weight-3, 700)',
+    fontStyle: 'var(--live-quote-heading-font-style-3, normal)',
+  },
+  '.cm-md-quote-line.cm-md-heading-line-4': {
+    fontWeight: 'var(--live-heading-weight-4, 700)',
+    fontStyle: 'var(--live-quote-heading-font-style-4, normal)',
+  },
+  '.cm-md-quote-line.cm-md-heading-line-5': {
+    fontWeight: 'var(--live-heading-weight-5, 700)',
+    fontStyle: 'var(--live-quote-heading-font-style-5, normal)',
+  },
+  '.cm-md-quote-line.cm-md-heading-line-6': {
+    fontWeight: 'var(--live-heading-weight-6, 700)',
+    fontStyle: 'var(--live-quote-heading-font-style-6, normal)',
+  },
+  '.cm-md-quote-overlay-layer': {
+    position: 'absolute', left: '0', top: '0', width: '0', height: '0',
+    pointerEvents: 'none', zIndex: '0',
+  },
+  '.cm-md-quote-overlay': {
+    position: 'absolute', boxSizing: 'border-box',
+    borderLeft: 'var(--live-quote-bar-w, 3px) solid var(--live-quote-bar, var(--code-quote-bar))',
+    backgroundColor: 'var(--live-quote-bg, var(--code-quote-bg))',
+    borderTopLeftRadius: 'var(--live-quote-radius-tl, 0px)',
+    borderTopRightRadius: 'var(--live-quote-radius-tr, 0px)',
+    borderBottomLeftRadius: 'var(--live-quote-radius-bl, 0px)',
+    borderBottomRightRadius: 'var(--live-quote-radius-br, 0px)',
+  },
   // 双写类名提升特异性：CodeMirror 的 `.cm-line` padding 规则会吃掉单类声明。
   // 左/右缩进由主题 blockquote 的 computed 几何算出来（--live-quote-pad/right-N）；
   // `--quote-pad` 供列表悬挂缩进拼接（引用里的列表正文要再加上引用缩进）。
@@ -1830,6 +2018,7 @@ export function liveEditExtension() {
     syntaxHighlighting(liveEditHighlightStyle),
     liveRenderPlugin,
     liveFullRender,
+    quoteOverlayPlugin,
     iframeOverlayPlugin,
     blankCaretGuard,
     liveEditTheme,

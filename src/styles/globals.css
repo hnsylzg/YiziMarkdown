@@ -1264,6 +1264,13 @@ a {
   color: var(--sidebar-text);
 }
 
+/* 引用里的标题跟随引用正文对齐：主题的全局 h1 居中不应把引用里的标题
+   推离竖条（例如 forest 的 h1 居中只用于正文里的标题，不用于引用内部）。 */
+.editor-content.editor-content blockquote :is(h1, h2, h3, h4, h5, h6),
+.dark .editor-content.editor-content blockquote :is(h1, h2, h3, h4, h5, h6) {
+  text-align: inherit;
+}
+
 .editor-content code {
   font-family: var(--font-mono);
   font-size: 0.9em;

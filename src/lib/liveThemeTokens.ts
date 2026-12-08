@@ -38,6 +38,14 @@ export function syncLiveThemeTokens(themeName: string): void {
   const bqP = document.createElement('p')
   bqP.textContent = 'x'
   bq.appendChild(bqP)
+  // 引用内的标题会继承 blockquote 的 font-style / 颜色上下文，单独探针取样。
+  // （例如 github 的 blockquote 是斜体、标题没有自己的 font-style，引用里就是斜体；
+  //   forest 的 h1 显式 normal，引用里也应保持 normal。）
+  for (let level = 1; level <= 6; level++) {
+    const h = document.createElement(`h${level}`)
+    h.textContent = 'x'
+    bq.appendChild(h)
+  }
   host.appendChild(bq)
   document.body.appendChild(host)
   try {
@@ -65,9 +73,16 @@ export function syncLiveThemeTokens(themeName: string): void {
       ? 0 : px(bqCs.borderRightWidth)
     const marginL = px(bqCs.marginLeft)
     const marginR = px(bqCs.marginRight)
-    const leftUnit = marginL + borderL + px(bqCs.paddingLeft)
+    // 主题只定义单层 blockquote 的 padding/margin，没有「每级嵌套缩进」这个
+    // token。实时栏统一用 18px 的逐级步长：首层和嵌套层都按同一个步长排，
+    // 不再让主题 padding 在首层单算一次、之后逐级叠加。
+    const LIVE_QUOTE_STEP_PX = Math.max(18, borderL + 6)
+    // 首层文本至少要让开主题 margin / 竖条，避免文本压到竖条上。
+    const leftUnit = Math.max(LIVE_QUOTE_STEP_PX, marginL + borderL)
     const rightUnit = marginR + borderR + px(bqCs.paddingRight)
-    root.setProperty('--live-quote-left-unit', `${leftUnit}px`)
+    root.setProperty('--live-quote-step', `${LIVE_QUOTE_STEP_PX}px`)
+    root.setProperty('--live-quote-right-unit', `${rightUnit}px`)
+    root.setProperty('--live-quote-margin-right', `${marginR}px`)
     root.setProperty('--live-quote-bar-offset', `${marginL}px`)
     root.setProperty('--live-quote-bar-w', `${borderL}px`)
     root.setProperty('--live-quote-bar', borderL > 0 ? bqCs.borderLeftColor : 'transparent')
@@ -76,8 +91,19 @@ export function syncLiveThemeTokens(themeName: string): void {
     root.setProperty('--live-quote-font-style', bqCs.fontStyle)
     root.setProperty('--live-quote-weight', bqCs.fontWeight)
     root.setProperty('--live-quote-align', bqCs.textAlign)
+    for (let level = 1; level <= 6; level++) {
+      const el = bq.querySelector(`h${level}`)
+      root.setProperty(`--live-quote-heading-font-style-${level}`,
+        el ? getComputedStyle(el).fontStyle : 'normal')
+    }
+    // 覆盖层用真实块级盒绘制，四角直接用主题的计算值。
+    root.setProperty('--live-quote-radius-tl', bqCs.borderTopLeftRadius)
+    root.setProperty('--live-quote-radius-tr', bqCs.borderTopRightRadius)
+    root.setProperty('--live-quote-radius-bl', bqCs.borderBottomLeftRadius)
+    root.setProperty('--live-quote-radius-br', bqCs.borderBottomRightRadius)
     for (let depth = 1; depth <= 4; depth++) {
-      root.setProperty(`--live-quote-pad-${depth}`, `${leftUnit * depth}px`)
+      // 首层已按统一步长算；之后每级再累加同一个步长。
+      root.setProperty(`--live-quote-pad-${depth}`, `${leftUnit + (depth - 1) * LIVE_QUOTE_STEP_PX}px`)
       root.setProperty(`--live-quote-right-${depth}`, `${rightUnit * depth}px`)
     }
   } finally {
