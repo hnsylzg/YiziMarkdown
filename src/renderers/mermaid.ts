@@ -12,6 +12,7 @@ import type MarkdownIt from 'markdown-it'
 import { readThemePalette, type ThemePalette } from '../lib/themePalette.ts'
 import { normalizeMermaidSource } from '../lib/mermaidSource.ts'
 import { readDiagramSource, rememberDiagramSource } from '../lib/diagramSource.ts'
+import { padVennTitleViewBox } from '../lib/diagramSizing.ts'
 import { buildMermaidConfig } from './mermaidTheme.ts'
 
 let mermaidModule: any = null
@@ -193,6 +194,8 @@ function inlineSvgStyles(svg: string): string {
         if (!isNoopStyle(prop, value)) el.style.setProperty(prop, value)
       }
     }
+    // venn 标题默认贴着 viewBox 上边缘，导出（Word / EPUB）会被裁掉一截。
+    padVennTitleViewBox(root)
     return host.innerHTML
   } finally {
     host.remove()

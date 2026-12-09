@@ -143,9 +143,13 @@ export const DOCX_ALERT_TITLE_MARKER = '<!--yizi:alert-title:'
  * 之后的 HTML 注释，Rust 就能按类型渲染「图标 + 彩色标题」，不出现裸露的标记。
  * 代码围栏里的内容不处理（否则会改坏示例代码）。
  */
-// `]` 后与标题之间的空格可有可无（预览/实时模式同样允许 `[!TIP]小技巧`），
-// 末尾的 `(.+?)` 至少一个字符，保证 `[!TIP]` 独占一行时保持原样、不被误改成空标题。
-const ALERT_TITLE_LINE_RE = /^(\s*(?:>\s*)+)\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(.+?)[ \t]*$/i
+// `]` 后与标题之间的空格可有可无（预览/实时模式同样允许 `[!TIP]小技巧`）。
+// `]` 后只剩空白/零宽字符时**不是**自定义标题：中文输入法可能在 `]` 后落下
+// U+00A0 / U+3000，若当成标题会把默认的 Important / Note 等类型名清空，
+// Word 里就只剩一个图标。这类字符要清掉，保持无标题的默认行为。
+const ALERT_TITLE_LINE_RE = /^(\s*(?:>\s*)+)\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(.*?)[ \t]*$/i
+/** 标题判定前先去掉零宽字符（`\s`/`trim()` 不包含它们） */
+const ZERO_WIDTH = /[​-‍⁠﻿]/g
 
 export function normalizeAlertTitles(markdown: string): string {
   const out: string[] = []
@@ -165,10 +169,16 @@ export function normalizeAlertTitles(markdown: string): string {
     }
 
     const m = ALERT_TITLE_LINE_RE.exec(line)
-    if (!m || !m[3]) { out.push(line); continue }
+    if (!m) { out.push(line); continue }
+    const title = m[3].replace(ZERO_WIDTH, '').trim()
+    if (!title) {
+      // 无标题提示块：顺手清掉 `]` 后的不可见字符，保证 Rust 侧仍能识别类型
+      out.push(`${m[1]}[!${m[2]}]`)
+      continue
+    }
     out.push(
       `${m[1]}[!${m[2]}]`,
-      `${m[1]}${DOCX_ALERT_TITLE_MARKER}${utf8ToBase64(m[3].trim())}-->`,
+      `${m[1]}${DOCX_ALERT_TITLE_MARKER}${utf8ToBase64(title)}-->`,
     )
   }
   return out.join('\n')

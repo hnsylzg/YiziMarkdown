@@ -63,7 +63,8 @@ import { buildDocxLayout } from './lib/docxLayout'
 import { renderMermaidSvgForExport, renderMermaidSvgForHtml } from './renderers/mermaid'
 import { renderMarkmapSvgForHtml, renderMarkmapSvgForDocx } from './renderers/markmap'
 import { readDiagramSource } from './lib/diagramSource'
-import { svgToPngDataUrl, svgToPngDataUrlSized } from './lib/svgRaster'
+import { normalizeMermaidSvgSizes } from './lib/diagramSizing'
+import { svgToPngDataUrlSized } from './lib/svgRaster'
 import { readThemePalette, type ThemePalette } from './lib/themePalette'
 import { sanitizeExportedPreviewHtml } from './lib/exportSanitize'
 import { parseEpub, EpubOpenError, type EpubBookSource } from './lib/epubReader'
@@ -2232,6 +2233,9 @@ function App() {
           el.innerHTML = `<div class="mermaid-pair"><div class="mermaid-light">${lightSvg}</div><div class="mermaid-dark">${darkSvg}</div></div>`
         }
       }
+      // HTML 导出的 .mermaid-pair 规则会把小图拉满内容宽度；按 Mermaid 的自然
+      // 宽度固化尺寸，保证「只缩不放」（与 EPUB / Word 同一套规则，覆盖所有图类型）。
+      normalizeMermaidSvgSizes(host)
 
       // Markmap 思维导图：同 Mermaid 一样是渲染时烘进去的颜色，
       // HTML 导出同时给亮/暗两版，PDF 固定亮色版。
@@ -2421,17 +2425,21 @@ function App() {
         // Word / WPS 对 Mermaid 的复杂 SVG（内嵌 <style>、CSS 变量）支持不稳定，
         // 直接在浏览器里栅格化成 PNG；失败时回退 SVG。Markmap 先拍平 foreignObject
         // 标签（resvg / Word 都会把 HTML 标签整块丢掉），再栅格化。
-        const renderMermaidDocx = async (code: string): Promise<string | null> => {
+        // 两种图共用 NoteMark 的尺寸策略：正文宽度 / 70% 页高封顶、只缩不放，
+        // 否则鱼骨图、architecture 这类高图会按 6in 宽等比放大到撑满整页。
+        const DOCX_DIAGRAM_MAX = { maxWidth: 589, maxHeight: 651, scale: 4 }
+        const renderMermaidDocx = async (code: string): Promise<{ src: string; width?: number } | string | null> => {
           const svg = await renderMermaidSvgForExport(code, docxMermaidPalette, false)
           if (!svg) return null
-          return (await svgToPngDataUrl(svg)) || svg
+          const png = await svgToPngDataUrlSized(svg, DOCX_DIAGRAM_MAX)
+          if (png) return { src: png.dataUrl, width: png.width }
+          return svg
         }
         const renderMarkmapDocx = async (code: string): Promise<{ src: string; width?: number } | null> => {
           const svg = await renderMarkmapSvgForDocx(code, docxMermaidPalette)
           if (!svg) return null
-          // NoteMark 的尺寸策略：按正文宽度 / 70% 页高封顶，且只缩不放；
           // 逻辑宽度通过 <img width> 传给 Word，PNG 用 4× 保证打印清晰。
-          const png = await svgToPngDataUrlSized(svg, { maxWidth: 589, maxHeight: 651, scale: 4 })
+          const png = await svgToPngDataUrlSized(svg, DOCX_DIAGRAM_MAX)
           if (png) return { src: png.dataUrl, width: png.width }
           return { src: svg }
         }

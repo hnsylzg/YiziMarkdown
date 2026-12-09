@@ -12,6 +12,8 @@
  * 不直接复用预览的整页 HTML，避免把应用 UI 外壳带进电子书。
  */
 import type { EditorPlugin, PluginExportContext, PluginExportResult, PluginExportWarning } from '../types'
+import { EXPORT_CODE_CSS } from '../../lib/exportFidelityCss.ts'
+import { normalizeMermaidSvgSizes } from '../../lib/diagramSizing.ts'
 
 const EPUB_NS = 'http://www.idpf.org/2007/opf'
 
@@ -282,6 +284,13 @@ function chapterResources(chapter: ChapterSpec, doc: Document): string[] {
   return ids
 }
 
+/**
+ * Mermaid 的 SVG 是 `width="100%"` + `style="max-width:<自然宽度>px"`。
+ * 插件样式里的 `svg { max-width:100% !important }` 会覆盖这个自然宽度上限，
+ * 鱼骨图 / architecture 这类图在宽页面上会被放大到整页宽，高度随之暴涨。
+ * 共享的 normalizeMermaidSvgSizes 把自然宽度固化成 width/height 属性，
+ * 阅读器只在页宽不足时缩小，不再放大（与 HTML / PDF 导出同一套规则）。
+ */
 function buildChapters(
   context: PluginExportContext,
   opts: EpubOptions,
@@ -290,6 +299,8 @@ function buildChapters(
   const doc = createDoc()
   const wrap = doc.createElement('div')
   wrap.innerHTML = context.bodyHtml || ''
+  // 先按 Mermaid 的自然宽度定尺寸，再按章节拆分/序列化。
+  normalizeMermaidSvgSizes(wrap)
   stripDuplicateTitle(wrap, opts)
   const imageResult = extractImages(wrap, warnings)
   const split = splitGroups(wrap, opts.chapterSplit, opts.language)
@@ -374,6 +385,9 @@ function stylesheets(context: PluginExportContext, opts: EpubOptions): string {
     context.css.theme,
     context.css.user,
     context.css.math,
+    // 代码块统一成可视化栏（与 HTML / PDF 导出同一套规则）：主题里的旧预览
+    // 外框/阴影/双层内边距不进入电子书。
+    EXPORT_CODE_CSS,
     `
 html, body { height: auto !important; overflow: visible !important; background: ${pageBg} !important; }
 body { margin: 0 !important; padding: 0 !important; color: var(--editor-text, #333); }
@@ -382,6 +396,11 @@ img, svg { max-width: 100% !important; height: auto !important; }
 pre, code { white-space: pre-wrap !important; overflow-wrap: anywhere !important; }
 table { max-width: 100%; }
 a { color: var(--editor-accent, #0066cc); }
+/* 电子书里没有悬停/交互：代码块的语言标签和复制等按钮不进入正文。 */
+.code-block-actions, .code-block-lang, .code-block-lang-input { display: none !important; }
+/* markmap：SVG 带 viewBox，按阅读页宽度等比铺开；占位盒的 360px 固定高度解开。 */
+.epub-content .markmap { height: auto !important; }
+.epub-content .markmap svg { width: 100% !important; max-width: 100% !important; height: auto !important; }
 
 .epub-cover {
   min-height: 80vh;

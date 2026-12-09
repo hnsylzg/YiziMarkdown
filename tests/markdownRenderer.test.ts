@@ -188,3 +188,59 @@ test('renderSanitizedMarkdown：移除 script 与 javascript: iframe，保留正
   assert.ok(!html.includes('javascript:'), 'javascript: iframe 必须被移除')
   assert.match(html, /<strong>hi<\/strong>/, '正常 markdown 渲染保留')
 })
+
+// ====== 导出图表尺寸：Mermaid 自然宽度固化（所有图类型共用） ======
+const { normalizeMermaidSvgSizes } = (await import('../src/lib/diagramSizing.ts')) as any
+
+test('normalizeMermaidSvgSizes：width=100% 固化为自然宽度，高度按 viewBox 比例', () => {
+  const host = dom.window.document.createElement('div')
+  host.innerHTML = '<div class="mermaid"><svg width="100%" viewBox="-10 -10 400 300" style="max-width: 400px"><g/></svg></div>'
+  normalizeMermaidSvgSizes(host)
+  const svg = host.querySelector('svg')!
+  assert.equal(svg.getAttribute('width'), '400')
+  assert.equal(svg.getAttribute('height'), '300')
+})
+
+test('normalizeMermaidSvgSizes：小数自然宽度按 viewBox 比例换算', () => {
+  const host = dom.window.document.createElement('div')
+  host.innerHTML =
+    '<div class="mermaid"><svg width="100%" viewBox="0 0 437.591064453125 581.1497192382812" style="max-width: 437.591064453125px"></svg></div>' +
+    '<div class="mermaid"><svg width="100%" viewBox="0 0 200 100" style="max-width: 120px"></svg></div>'
+  normalizeMermaidSvgSizes(host)
+  const [a, b] = Array.from(host.querySelectorAll('svg'))
+  assert.equal(a.getAttribute('width'), '438')
+  assert.equal(a.getAttribute('height'), '581')
+  assert.equal(b.getAttribute('width'), '120')
+  assert.equal(b.getAttribute('height'), '60')
+})
+
+test('normalizeMermaidSvgSizes：没有自然宽度或 viewBox 时不改动（交给 CSS 兜底）', () => {
+  const host = dom.window.document.createElement('div')
+  host.innerHTML = '<div class="mermaid"><svg width="100%" viewBox="0 0 200 100"></svg></div>'
+  normalizeMermaidSvgSizes(host)
+  const svg = host.querySelector('svg')!
+  assert.equal(svg.getAttribute('width'), '100%')
+  assert.equal(svg.getAttribute('height'), null)
+})
+
+test('normalizeMermaidSvgSizes：venn 标题上方留白，避免被 viewBox 裁切', () => {
+  // venn 标题 y=font-size、dominant-baseline=middle，字体行框会越过 viewBox 顶边；
+  // 导出时 min-y 下移、高度增加，标题完整落在视口内。
+  const host = dom.window.document.createElement('div')
+  host.innerHTML =
+    '<div class="mermaid"><svg width="100%" viewBox="0 0 800 450" style="max-width: 800px">' +
+    '<text class="venn-title" y="16" font-size="16px" dominant-baseline="middle">技能分布</text>' +
+    '</svg></div>'
+  normalizeMermaidSvgSizes(host)
+  const svg = host.querySelector('svg')!
+  assert.equal(svg.getAttribute('viewBox'), '0 -10 800 460')
+  assert.equal(svg.getAttribute('width'), '800')
+  assert.equal(svg.getAttribute('height'), '460')
+})
+
+test('normalizeMermaidSvgSizes：普通 Mermaid 图不改 viewBox', () => {
+  const host = dom.window.document.createElement('div')
+  host.innerHTML = '<div class="mermaid"><svg width="100%" viewBox="0 0 400 300" style="max-width: 400px"><text>普通</text></svg></div>'
+  normalizeMermaidSvgSizes(host)
+  assert.equal(host.querySelector('svg')!.getAttribute('viewBox'), '0 0 400 300')
+})

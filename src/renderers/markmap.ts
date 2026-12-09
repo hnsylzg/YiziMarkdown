@@ -200,8 +200,22 @@ export async function postRenderMarkmap(container: HTMLElement, palette?: ThemeP
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg') as SVGSVGElement
     svg.setAttribute('class', 'markmap')
     el.appendChild(svg)
+    // 预览 DOM 会被整篇序列化为 EPUB：先按占位盒的像素尺寸建立视口。
+    // 不设置时 SVG 处于默认的 300×150，drawMarkmap 会按它量测并把图缩得很小。
+    const width = Math.max(1, Math.round(el.clientWidth || el.parentElement?.clientWidth || 640))
+    const height = Math.max(1, Math.round(el.clientHeight || 360))
+    svg.setAttribute('width', String(width))
+    svg.setAttribute('height', String(height))
+    svg.style.width = `${width}px`
+    svg.style.height = `${height}px`
     try {
-      await drawMarkmap(svg, sourceText, palette ?? readThemePalette(el), readDiagramAlign(el))
+      const mm = await drawMarkmap(svg, sourceText, palette ?? readThemePalette(el), readDiagramAlign(el))
+      // 与实时栏一致：只按宽度适配、高度随内容增长，不压进固定 360px 视口。
+      await fitLiveMarkmapHeight(el, svg, mm)
+      // viewBox 让 EPUB / 阅读器按页面宽度缩放 SVG 时内容等比缩放。
+      const w = Number(svg.getAttribute('width')) || width
+      const h = Number(svg.getAttribute('height')) || height
+      if (!svg.hasAttribute('viewBox')) svg.setAttribute('viewBox', `0 0 ${w} ${h}`)
     } catch (e) {
       el.textContent = sourceText
       el.classList.add('markmap-error')
@@ -220,7 +234,8 @@ export async function postRenderMarkmap(container: HTMLElement, palette?: ThemeP
 export async function fitLiveMarkmapHeight(el: HTMLElement, svg: SVGSVGElement, mm: any): Promise<void> {
   const rect = mm?.state?.rect
   if (!rect) return
-  const width = Math.max(1, Math.round(el.clientWidth))
+  // 容器尚未挂载（clientWidth 为 0）时退回 SVG 上已写入的宽度，避免按 1px 视口计算负缩放。
+  const width = Math.max(1, Math.round(el.clientWidth || Number(svg.getAttribute('width')) || 640))
   if (Number(svg.getAttribute('width')) !== width) {
     svg.setAttribute('width', String(width))
     svg.style.width = `${width}px`

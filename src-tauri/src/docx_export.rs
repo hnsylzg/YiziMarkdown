@@ -48,7 +48,16 @@ fn alert_title_from_marker(text: &str) -> Option<String> {
     let t = text.trim();
     let payload = t.strip_prefix(ALERT_TITLE_MARKER)?.strip_suffix("-->")?;
     let bytes = base64::engine::general_purpose::STANDARD.decode(payload.trim()).ok()?;
-    String::from_utf8(bytes).ok()
+    let title = String::from_utf8(bytes).ok()?;
+    // 空标题（旧前端会把 `]` 后的 NBSP 当成自定义标题）回退到类型默认名，
+    // 否则 Word 里标题只剩图标，看不到 Important / Note 等类型名。
+    let visible = title.trim_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}')
+    });
+    if visible.is_empty() {
+        return None;
+    }
+    Some(title)
 }
 
 /// 类型 → `(默认标题, 强调色, octicon path)`。
@@ -6089,5 +6098,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn empty_alert_title_marker_falls_back_to_type_label() {
+        // 旧前端把 `[!IMPORTANT]` 后的 NBSP 当成自定义标题，会写出空载荷标记。
+        // 必须回退到类型默认名，否则 Word 里只剩图标、标题文字消失。
+        let doc = xml_of("> [!IMPORTANT]\n> <!--yizi:alert-title:-->\n> 正文\n");
+        assert!(
+            doc.contains("<w:t xml:space=\"preserve\">Important</w:t>"),
+            "空标题未回退到类型名: {}", doc
+        );
+        assert!(doc.contains("正文"), "正文丢失: {}", doc);
+        // 只有空白 / 零宽字符的标题同样视为空
+        let doc2 = xml_of("> [!IMPORTANT]\n> <!--yizi:alert-title:4oCL-->\n> 正文\n");
+        assert!(
+            doc2.contains("<w:t xml:space=\"preserve\">Important</w:t>"),
+            "零宽标题未回退到类型名: {}", doc2
+        );
+    }
 }
 
