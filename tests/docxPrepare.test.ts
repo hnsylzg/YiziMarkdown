@@ -12,6 +12,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   replaceMermaidFences,
+  replaceMarkmapFences,
   prepareMarkdownForDocx,
   prepareMarkdownForPandoc,
   PANDOC_TOC_MARKER,
@@ -19,6 +20,8 @@ import {
   svgToDataUrl,
   DOCX_TOC_MARKER,
 } from '../src/lib/docxPrepare.ts'
+
+const MARKMAP = '```markmap\n# 根\n- 分支\n```\n'
 
 const MERMAID = '```mermaid\ngraph LR\nA-->B\n```\n'
 
@@ -52,6 +55,49 @@ test('多处 mermaid 围栏全部替换', async () => {
 test('未闭合的 mermaid 围栏原样保留', async () => {
   const src = '```mermaid\ngraph LR\n'
   assert.equal(await replaceMermaidFences(src, async () => '<svg></svg>'), src)
+})
+
+// ---------- markmap / PNG 栅格化 ----------
+
+test('markmap 围栏替换为图片（渲染器返回 SVG 时包成 SVG data URL）', async () => {
+  const out = await replaceMarkmapFences(MARKMAP, async () => '<svg xmlns="http://www.w3.org/2000/svg"></svg>')
+  assert.match(out, /^!\[Markmap\]\(data:image\/svg\+xml;base64,/, out)
+  assert.ok(!out.includes('```markmap'), out)
+})
+
+test('渲染器直接返回 data URL 时原样使用（DOCX 走浏览器栅格化的 PNG）', async () => {
+  const mermaid = await replaceMermaidFences(MERMAID, async () => 'data:image/png;base64,AAAA')
+  assert.match(mermaid, /^!\[Mermaid diagram\]\(data:image\/png;base64,AAAA\)\n?$/, mermaid)
+  const markmap = await replaceMarkmapFences(MARKMAP, async () => 'data:image/png;base64,BBBB')
+  assert.match(markmap, /^!\[Markmap\]\(data:image\/png;base64,BBBB\)\n?$/, markmap)
+})
+
+test('markmap 渲染失败 / 空结果时保留原代码块', async () => {
+  assert.equal(await replaceMarkmapFences(MARKMAP, async () => null), MARKMAP)
+  assert.equal(await replaceMarkmapFences(MARKMAP, async () => ''), MARKMAP)
+  assert.equal(await replaceMarkmapFences(MARKMAP, async () => { throw new Error('boom') }), MARKMAP)
+})
+
+test('渲染器返回带宽度时输出 HTML <img>（Word 按 width 精确显示，且不放大）', async () => {
+  const out = await replaceMarkmapFences(MARKMAP, async () => ({
+    src: 'data:image/png;base64,KKKK',
+    width: 589,
+  }))
+  assert.match(out, /<img src="data:image\/png;base64,KKKK" width="589">/, out)
+  assert.ok(!out.includes('```markmap'), out)
+})
+
+test('完整预处理同时替换 mermaid 与 markmap', async () => {
+  const src = '```mermaid\ngraph LR\nA-->B\n```\n\n```markmap\n# 根\n```\n'
+  const out = await prepareMarkdownForDocx(
+    src,
+    async () => 'data:image/png;base64,MMMM',
+    3,
+    async () => 'data:image/png;base64,KKKK',
+  )
+  assert.match(out, /!\[Mermaid diagram\]\(data:image\/png;base64,MMMM\)/, out)
+  assert.match(out, /!\[Markmap\]\(data:image\/png;base64,KKKK\)/, out)
+  assert.ok(!out.includes('```mermaid') && !out.includes('```markmap'), out)
 })
 
 test('SVG data URL 使用 UTF-8 base64（中文标签不损坏）', () => {

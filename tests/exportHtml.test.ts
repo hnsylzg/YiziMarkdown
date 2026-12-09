@@ -182,6 +182,65 @@ test('没有标题时不生成空大纲', () => {
   assert.doesNotMatch(html, /data-action="toc"/)
 })
 
+// ---------- 代码块与可视化栏同款 ----------
+
+/** 取导出 HTML 里某条 CSS 规则的完整文本（规则体不含 `}`）。 */
+function cssRule(html: string, selector: string): string {
+  const esc = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const m = html.match(new RegExp(`${esc}\\{[^}]*\\}`))
+  assert.ok(m, `缺少规则：${selector}`)
+  return m[0]
+}
+
+test('PDF 与 HTML 的代码块都重置成可视化栏外观', () => {
+  for (const print of [true, false]) {
+    const html = buildExportHtml({ ...base, print })
+    const pre = cssRule(html, '.editor-content pre')
+    assert.match(pre, /background:var\(--code-block-bg\)!important/)
+    assert.match(pre, /border:0!important/)
+    assert.match(pre, /box-shadow:none!important/)
+    assert.match(pre, /border-radius:var\(--radius-md\)!important/)
+    // prose 会把 pre 缩到 0.888889em；不拉回 1em，code 的 0.9em 会比可视化栏小一号
+    assert.match(pre, /font-size:1em!important/)
+    const code = cssRule(html, '.editor-content pre code')
+    assert.match(code, /background:transparent!important/)
+    assert.match(code, /padding:0\.8em 1em!important/)
+    assert.match(code, /font-size:0\.9em!important/)
+    // 可视化栏的代码块行高来自 CodeMirror scroller 的 1.4，不是正文行高
+    assert.match(code, /line-height:1\.4!important/)
+  }
+})
+
+test('行内代码也回到可视化栏的令牌配色（强调色、极淡底、无描边）', () => {
+  const html = buildExportHtml({ ...base })
+  const rule = cssRule(html, '.editor-content :not(pre) > code')
+  assert.match(rule, /background:var\(--code-inline-bg\)!important/)
+  assert.match(rule, /color:var\(--code-inline-fg\)!important/)
+  assert.match(rule, /border:0!important/)
+  assert.match(rule, /box-shadow:none!important/)
+  assert.match(rule, /padding:0 0\.2em!important/)
+})
+
+test('代码块覆盖排在主题与用户 CSS 之后，任何主题都压得住', () => {
+  const html = buildExportHtml({ ...base })
+  const theme = html.indexOf('/* theme */')
+  const user = html.indexOf('/* user */')
+  const code = html.search(/\.editor-content pre\{/)
+  assert.ok(theme >= 0 && user >= 0, '主题 / 用户 CSS 没有内联进导出')
+  assert.ok(code > user, `代码块规则不在用户 CSS 之后：code=${code} user=${user}`)
+})
+
+test('导出 markmap 随容器宽度等比缩放，容器高度不再锁死 360px（PDF 同样生效）', () => {
+  for (const print of [true, false]) {
+    const html = buildExportHtml({ ...base, print })
+    const box = cssRule(html, '.editor-content .markmap')
+    assert.match(box, /height:auto!important/)
+    const svg = cssRule(html, '.editor-content .markmap svg')
+    assert.match(svg, /max-width:100%!important/)
+    assert.match(svg, /height:auto!important/)
+  }
+})
+
 // ---------- 转义 ----------
 
 test('正文内的尖括号/& 不被二次转义（正文本身已是 HTML）', () => {

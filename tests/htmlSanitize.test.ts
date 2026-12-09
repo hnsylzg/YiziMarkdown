@@ -20,6 +20,32 @@ const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https
 Object.defineProperty(globalThis, 'navigator', { value: dom.window.navigator, configurable: true })
 
 const { sanitizeUserHtml, setSanitizedHtml } = await import('../src/lib/htmlSanitize.ts')
+const { readDiagramSource, rememberDiagramSource } = await import('../src/lib/diagramSource.ts')
+
+test('mermaid 源码含 --> 时 data-source 会被清洗掉；渲染前要兜底读 textContent 并写回', () => {
+  const raw = '<div class="mermaid" data-source="graph LR; A--&gt;B">graph LR; A--&gt;B</div>'
+  const out = sanitizeUserHtml(raw)
+  assert.ok(!out.includes('data-source'), 'SAFE_FOR_XML 会丢掉含 --> 的属性（这就是导出失败的根因）')
+
+  const holder = document.createElement('div')
+  holder.innerHTML = out
+  const el = holder.querySelector('.mermaid')!
+  const code = readDiagramSource(el)
+  assert.equal(code, 'graph LR; A-->B', '首次渲染前必须能从 textContent 读到源码')
+  rememberDiagramSource(el, code)
+  assert.equal(el.getAttribute('data-source'), 'graph LR; A-->B', '源码要写回 data-source')
+
+  // 渲染完成后 textContent 变成 SVG 样式 + 文本，源码仍必须可读，否则导出会拿它去 parse
+  el.innerHTML = '<svg><style>#mmd-x{font-family:system-ui}</style></svg>'
+  assert.equal(readDiagramSource(el), 'graph LR; A-->B')
+})
+
+test('rememberDiagramSource 不覆盖已有的 data-source（未清洗路径）', () => {
+  const el = document.createElement('div')
+  el.setAttribute('data-source', 'graph TD; A-->B')
+  rememberDiagramSource(el, 'other')
+  assert.equal(el.getAttribute('data-source'), 'graph TD; A-->B')
+})
 
 test('移除 script 标签，保留正常内容', () => {
   const out = sanitizeUserHtml('<p>hi</p><script>alert(1)</script>')

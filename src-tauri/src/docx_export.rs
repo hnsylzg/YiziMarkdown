@@ -1189,6 +1189,16 @@ fn esc(s: &str) -> String {
 /// 因此这里连同外层 run 一起给出。
 const BR: &str = "<w:r><w:br/></w:r>";
 
+/// NoteMark 的引用正文（BlockText）样式参数：一级引用左右缩进（twips）与左侧竖线颜色。
+/// 嵌套层级不增加段落缩进，而是在样式缩进之上用制表位递进 —— 这样各层共用同一条左侧竖线。
+const NOTE_MARK_QUOTE_INDENT: u32 = 482;
+const NOTE_MARK_QUOTE_RULE_COLOR: &str = "BFBFBF";
+
+/// NoteMark 的提示块：每段左侧一条类型色竖线 + 额外内容缩进（twips）。
+const ALERT_CONTENT_INDENT_TWIPS: u32 = 120;
+/// 类型色竖线与文字之间的留白（pt）。
+const ALERT_BORDER_SPACE_PT: u32 = 6;
+
 /// 项目符号字形字体。`◦ U+25E6` / `▪ U+25AA` 在 MiSans / 宋体里**没有**字形（cmap 实测），
 /// 但微软雅黑的这两个码位与它自己的 `•` 同尺寸；配合 fontTable 的 altName 链
 /// （Segoe UI Symbol / Apple Symbols / … 都有这两个字形）保证跨平台可用。
@@ -1958,6 +1968,8 @@ pub struct DocxBuilder {
     saw_block: bool,
     /// 表格/引用块后的 gap 段落已经提供的间距；下一个块不再叠加段前距。
     suppress_before: bool,
+    /// 当前提示块类型色：Some 时，段落的左侧边框与额外缩进由 `p_start_ind` 统一补上。
+    alert_color: Option<String>,
 }
 
 impl DocxBuilder {
@@ -1994,6 +2006,7 @@ impl DocxBuilder {
             heading_seq: 0,
             saw_block: false,
             suppress_before: false,
+            alert_color: None,
         }
     }
 
@@ -2470,10 +2483,22 @@ impl DocxBuilder {
         if let Some((num_id, ilvl)) = num {
             ppr.push_str(&format!("<w:numPr><w:ilvl w:val=\"{}\"/><w:numId w:val=\"{}\"/></w:numPr>", ilvl, num_id));
         }
+        // 提示块：每段左侧一条类型色竖线 + 内容额外缩进（参考 NoteMark）。
+        // 段落级边框没有表格网格线，Word/WPS 会把相邻同款边框合并成连续竖线。
+        let alert_color = self.alert_color.clone();
+        let indent = match (indent, &alert_color) {
+            (Some((left, hanging)), Some(_)) => Some((left + ALERT_CONTENT_INDENT_TWIPS, hanging)),
+            (None, Some(_)) => Some((ALERT_CONTENT_INDENT_TWIPS, None)),
+            (value, None) => value,
+        };
+        if let Some(color) = &alert_color {
+            ppr.push_str(&format!(
+                "<w:pBdr><w:left w:val=\"single\" w:sz=\"16\" w:space=\"{}\" w:color=\"{}\"/></w:pBdr>",
+                ALERT_BORDER_SPACE_PT, color
+            ));
+        }
         // 段后恒为 0：间距只由「下一个块的段前」表达，避免 Word 把 before+after 相加。
         ppr.push_str(&format!("<w:spacing w:before=\"{}\" w:after=\"0\"/>", before));
-        // 引用块的内缩进由**单元格表格**表达（见 `quote_block_xml`）：表格自身带左边框与底色，
-        // 嵌套层级靠单元格外边距自然递进，段落不再叠加 `w:ind`，也就不会再画出多条断开的边框。
         if let Some((left, hanging)) = indent {
             match hanging {
                 Some(h) => ppr.push_str(&format!("<w:ind w:left=\"{}\" w:hanging=\"{}\"/>", left, h)),
@@ -2498,12 +2523,12 @@ impl DocxBuilder {
         self.body.push_str("</w:p>");
     }
 
-    /// 提示块标题段落：图标 + 类型强调色 + 自定义标题。
+    /// 提示块标题（run 序列）：图标 + 类型强调色 + 自定义标题。
     ///
     /// 预览里标题是 `display:flex` 的一行：16×16 octicon + 0.92em 粗体类型色文字。
     /// Word 侧用内嵌 SVG（`image_run` 会同时写矢量与 PNG 回退）复刻图标；字号取 Quote 样式
-    /// 的 0.92 倍，标题段后距按预览的 0.35em 留白。
-    fn alert_title_xml(&mut self, kind: BlockQuoteKind, title: &str) -> String {
+    /// 的 0.92 倍。段落包装由 `alert_paragraph_xml` 负责（参考 NoteMark 的段落方案）。
+    fn alert_title_runs(&mut self, kind: BlockQuoteKind, title: &str) -> String {
         let (_, color, _) = alert_meta(kind);
         // Quote 样式字号 → 标题字号（预览 .md-alert-title 为 0.92em）
         let quote_sz = self.metrics.sz_scale(self.metrics.layout.quote.scale);
@@ -2532,78 +2557,21 @@ impl DocxBuilder {
             title_sz,
             esc(title)
         );
-        let line = (240.0 * self.metrics.layout.quote.line_height).round().clamp(240.0, 1440.0) as u32;
-        let after = self.metrics.em_twips(0.35);
-        format!(
-            "<w:p><w:pPr><w:pStyle w:val=\"Quote\"/><w:keepNext/><w:spacing w:before=\"0\" w:after=\"{}\" w:line=\"{}\" w:lineRule=\"auto\"/></w:pPr>{}{}{}</w:p>",
-            after, line, icon, gap, title_run
-        )
+        format!("{}{}{}", icon, gap, title_run)
     }
 
-    /// 引用块 → 单元格表格（`quote_table` 的内层实现）。
-    ///
-    /// 预览里的 `blockquote` 是**一个**容器：左边框与底色是连续的，内部多段落、嵌套引用、
-    /// 列表都在这一个容器里。逐段落写 `w:pBdr`/`w:shd` 时，每个段落各画一条边框，
-    /// 段间距处露出缺口（WPS 不会把相邻段落的边框合并成一条），看起来「被打断成多个引用」。
-    ///
-    /// 改用单元格表格后：边框与底色由**表格**连续绘制；嵌套层级由 `w:tblInd` + 收窄宽度
-    /// 递进（每层左右各让出 `quote.padding_x_em`，等价于预览嵌套 blockquote 的左右 padding），
-    /// 因此不需要任何段落级边框/底纹。
-    fn quote_block_xml(&self, inner: &str) -> String {
-        let accent = esc(&self.theme.accent);
-        let surface = esc(&self.theme.surface);
-        let pad = self.metrics.em_twips(self.metrics.layout.quote.padding_x_em);
-        let vpad = self.metrics.em_twips(self.metrics.layout.quote.padding_y_em);
-        let border_sz = (self.metrics.layout.quote.border_pt * 8.0).round().clamp(1.0, 96.0) as u32;
-        // 第 1 层占满正文宽度；嵌套一层就左右各缩进一个 padding，避免内层竖条贴住外层。
-        let depth = self.quote_depth + 1;
-        let tbl_w = self
-            .metrics
-            .text_width_twips()
-            .saturating_sub(pad.saturating_mul(2 * (depth - 1)))
-            .max(200);
-        let indent = if depth > 1 {
-            format!("<w:tblInd w:w=\"{}\" w:type=\"dxa\"/>", pad)
-        } else {
-            String::new()
-        };
-        // 空引用（`>` 单独一行）也要有合法单元格内容（`w:tc` 至少一个块级元素）
-        let inner = if inner.trim().is_empty() {
-            "<w:p><w:pPr><w:pStyle w:val=\"Quote\"/></w:pPr></w:p>".to_string()
-        } else if inner.trim_end().ends_with("</w:tbl>") {
-            // `w:tc` 必须以**段落**收尾。嵌套引用（`> >`）会渲染成内层 `<w:tbl>`，单元格里
-            // 直接以表格结尾时 Word 判定文件损坏，打开报「发现无法读取的内容」。
-            // 补一个 1pt 空段落兜底（高度可忽略），与 body 末尾 `tbl` 后补段落同理。
-            format!(
-                "{}<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/>\
-                 <w:rPr><w:sz w:val=\"2\"/><w:szCs w:val=\"2\"/></w:rPr></w:pPr></w:p>",
-                inner
-            )
-        } else {
-            inner.to_string()
-        };
-        let none = "w:val=\"none\" w:sz=\"0\" w:space=\"0\" w:color=\"auto\"";
+    /// 提示块段落（参考 NoteMark）：类型色左边框 + 内容额外缩进 + NoteMark 段距。
+    fn alert_paragraph_xml(&self, inner: &str, color: &str, keep_next: bool) -> String {
+        let keep = if keep_next { "<w:keepNext/>" } else { "" };
         format!(
-            "<w:tbl><w:tblPr><w:tblW w:w=\"{tbl_w}\" w:type=\"dxa\"/>{indent}<w:tblBorders><w:top {none}/>\
-             <w:left w:val=\"single\" w:sz=\"{border_sz}\" w:space=\"0\" w:color=\"{accent}\"/><w:bottom {none}/>\
-             <w:right {none}/><w:insideH {none}/><w:insideV {none}/></w:tblBorders>\
-             <w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{surface}\"/><w:tblLayout w:type=\"autofit\"/>\
-             <w:tblCellMar><w:top w:w=\"{vpad}\" w:type=\"dxa\"/><w:left w:w=\"0\" w:type=\"dxa\"/>\
-             <w:bottom w:w=\"{vpad}\" w:type=\"dxa\"/><w:right w:w=\"0\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr>\
-             <w:tblGrid><w:gridCol w:w=\"{tbl_w}\"/></w:tblGrid>\
-             <w:tr><w:tc><w:tcPr><w:tcW w:w=\"{tbl_w}\" w:type=\"dxa\"/>\
-             <w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{surface}\"/></w:tcPr>{inner}</w:tc></w:tr></w:tbl>",
-            none = none,
-            accent = accent,
-            surface = surface,
-            vpad = vpad,
-            border_sz = border_sz,
-            tbl_w = tbl_w,
-            indent = indent,
-            inner = inner,
+            "<w:p><w:pPr>{keep}<w:pBdr><w:left w:val=\"single\" w:sz=\"16\" w:space=\"{space}\" w:color=\"{color}\"/></w:pBdr><w:spacing w:before=\"100\" w:after=\"100\" w:line=\"240\" w:lineRule=\"auto\"/><w:ind w:left=\"{indent}\"/><w:jc w:val=\"left\"/></w:pPr>{inner}</w:p>",
+            space = ALERT_BORDER_SPACE_PT,
+            color = color,
+            indent = ALERT_CONTENT_INDENT_TWIPS,
+            keep = keep,
+            inner = inner
         )
     }
-
 
     fn para_style(&self) -> &'static str {
         if self.quote_depth > 0 { "Quote" } else { "Normal" }
@@ -3064,6 +3032,148 @@ impl DocxBuilder {
         self.body.push_str(TOC_CONTENT_CONTROL_CLOSE);
     }
 
+    /// NoteMark 式引用段落：同一引用里的多个源段落合并成一个 Word 段落（`<w:br/>` 分隔），
+    /// 边框/缩进由 BlockText 样式提供；嵌套层级用制表位递进，各层共用同一条左侧竖线。
+    fn note_mark_quote_paragraph(&self, depth: u32, inner: &str) -> String {
+        let mut ppr = String::from("<w:pStyle w:val=\"BlockText\"/>");
+        let mut lead = "";
+        if depth > 1 {
+            let pos = NOTE_MARK_QUOTE_INDENT + self.metrics.em_twips(1.0) * (depth - 1);
+            ppr.push_str(&format!("<w:tabs><w:tab w:val=\"left\" w:pos=\"{}\"/></w:tabs>", pos));
+            lead = "<w:r><w:tab/></w:r>";
+        }
+        format!("<w:p><w:pPr>{}</w:pPr>{}{}</w:p>", ppr, lead, inner)
+    }
+
+    /// 普通引用块（非 GFM 提示块）：参考 NoteMark，改用段落样式而不是表格。
+    /// 连续段落合并成一个 BlockText 段；列表 / 代码块 / 嵌套引用等块级子内容原样递归渲染。
+    fn render_note_mark_blockquote(&mut self, iter: &mut EventIter) {
+        self.quote_depth += 1;
+        let depth = self.quote_depth;
+        let mut runs: Vec<String> = Vec::new();
+        let mut emitted = false;
+        while let Some(ev) = iter.next() {
+            match ev {
+                Event::End(TagEnd::BlockQuote(_)) => break,
+                Event::End(_) => {}
+                Event::Start(Tag::Paragraph) => {
+                    // render_inlines 会消费该段的 End(Paragraph)
+                    let inner = self.render_inlines(iter, InlineState::default(), 1);
+                    if !inner.is_empty() {
+                        runs.push(inner);
+                    }
+                }
+                Event::Start(_) => {
+                    // 块级子内容：先把已累积的段落落成一个 BlockText 段
+                    if !runs.is_empty() {
+                        let joined = runs.join(BR);
+                        runs.clear();
+                        self.body.push_str(&self.note_mark_quote_paragraph(depth, &joined));
+                    }
+                    self.render_block_event(iter, ev);
+                    emitted = true;
+                }
+                // 普通引用里的裸 HTML（提示块标题标记只出现在 kind=Some 的分支）
+                Event::Html(_) | Event::InlineHtml(_) => {}
+                _ => {}
+            }
+        }
+        if !runs.is_empty() || !emitted {
+            let joined = runs.join(BR);
+            self.body.push_str(&self.note_mark_quote_paragraph(depth, &joined));
+        }
+        self.quote_depth -= 1;
+        self.note_block();
+        // BlockText 段后 5pt 已提供与下文的间隔，下一个块不再叠加段前。
+        self.suppress_before = true;
+    }
+
+    /// GFM 提示块（参考 NoteMark）：每段左侧一条类型色竖线 + 内容额外缩进；
+    /// 纯段落内容把标题与正文合并成一个 Word 段落。没有表格，不会出现网格线。
+    fn render_alert_blockquote(&mut self, iter: &mut EventIter, kind: BlockQuoteKind) {
+        let (label, color, _) = alert_meta(kind);
+        let color = color.to_string();
+        let mut title = label.to_string();
+        let mut title_slot = true;
+        let mut title_written = false;
+        let mut has_blocks = false;
+        self.quote_depth += 1;
+        let previous_alert = self.alert_color.replace(color.clone());
+        let mut runs: Vec<String> = Vec::new();
+
+        while let Some(ev) = iter.next() {
+            match ev {
+                Event::End(TagEnd::BlockQuote(_)) => break,
+                Event::End(_) => {}
+                // 自定义标题占位注释：通常被解析器包成 HtmlBlock
+                Event::Start(Tag::HtmlBlock) if title_slot => {
+                    while let Some(inner) = iter.next() {
+                        match inner {
+                            Event::Html(h) => {
+                                if let Some(custom) = alert_title_from_marker(&h) {
+                                    title = custom;
+                                }
+                            }
+                            Event::End(TagEnd::HtmlBlock) => break,
+                            _ => {}
+                        }
+                    }
+                    title_slot = false;
+                }
+                Event::Html(h) => {
+                    if title_slot {
+                        if let Some(custom) = alert_title_from_marker(&h) {
+                            title = custom;
+                        }
+                        title_slot = false;
+                    }
+                }
+                Event::Start(Tag::Paragraph) => {
+                    title_slot = false;
+                    // render_inlines 会消费该段的 End(Paragraph)
+                    let inner = self.render_inlines(iter, InlineState::default(), 1);
+                    if !inner.is_empty() {
+                        runs.push(inner);
+                    }
+                }
+                Event::Start(_) => {
+                    title_slot = false;
+                    has_blocks = true;
+                    // 标题段必须先于任何正文块落位
+                    if !title_written {
+                        let title_runs = self.alert_title_runs(kind, &title);
+                        self.body.push_str(&self.alert_paragraph_xml(&title_runs, &color, true));
+                        title_written = true;
+                    }
+                    if !runs.is_empty() {
+                        let joined = runs.join(BR);
+                        runs.clear();
+                        self.body.push_str(&self.alert_paragraph_xml(&joined, &color, false));
+                    }
+                    self.render_block_event(iter, ev);
+                }
+                _ => title_slot = false,
+            }
+        }
+
+        if !has_blocks {
+            // 纯段落提示块：标题 + 正文合并成一段（NoteMark）
+            let mut inner = self.alert_title_runs(kind, &title);
+            if !runs.is_empty() {
+                inner.push_str(BR);
+                inner.push_str(&runs.join(BR));
+            }
+            self.body.push_str(&self.alert_paragraph_xml(&inner, &color, false));
+        } else if !runs.is_empty() {
+            self.body.push_str(&self.alert_paragraph_xml(&runs.join(BR), &color, false));
+        }
+
+        self.alert_color = previous_alert;
+        self.quote_depth -= 1;
+        self.note_block();
+        self.suppress_before = true;
+    }
+
     fn render_block_event(&mut self, iter: &mut EventIter, ev: Event) {
         match ev {
             Event::Start(Tag::Heading { level, .. }) => {
@@ -3134,77 +3244,12 @@ impl DocxBuilder {
                     self.p_end();
                 }
             }
-            // 引用块：内容先渲染到临时缓冲，最后整体裹进一个单元格表格（连续左边框 + 连续底色，
-            // 嵌套层级由单元格外边距递进）—— 见 `quote_block_xml` 的说明
+            // 引用块：普通引用与 GFM 提示块都走 NoteMark 的段落方案（无表格 → 无 Word 网格线）。
             Event::Start(Tag::BlockQuote(kind)) => {
-                // 引用块是表格容器：表格没有段前距，先补 gap；首段也不该再叠一层。
-                self.gap_before_table_like();
-                self.suppress_before = true;
-                let saved = std::mem::take(&mut self.body);
-                self.quote_depth += 1;
-                // 提示块：类型来自 GFM 的 BlockQuoteKind；自定义标题由前端写成紧随其后的
-                // HTML 注释（见 ALERT_TITLE_MARKER），必须在正文第一个块之前出现。
-                let mut alert: Option<(BlockQuoteKind, String)> =
-                    kind.map(|k| (k, alert_meta(k).0.to_string()));
-                let mut title_slot = kind.is_some();
-                while let Some(ev2) = iter.next() {
-                    match ev2 {
-                        Event::End(TagEnd::BlockQuote(_)) => break, // 消费 End(BlockQuote)
-                        Event::End(_) => {}                        // 容错：忽略多余闭合标签
-                        // 标题占位注释会被解析器包成 `HtmlBlock`：先消费这一块并取注释内容。
-                        // 提示块若以其它 HTML 块开头，原有行为本来也不渲染，consume 不引入回归。
-                        Event::Start(Tag::HtmlBlock) if title_slot => {
-                            while let Some(inner) = iter.next() {
-                                match inner {
-                                    Event::Html(h) => {
-                                        if let Some(custom) = alert_title_from_marker(&h) {
-                                            if let Some((_, title)) = alert.as_mut() {
-                                                *title = custom;
-                                            }
-                                        }
-                                    }
-                                    Event::End(TagEnd::HtmlBlock) => break,
-                                    _ => {}
-                                }
-                            }
-                            title_slot = false;
-                        }
-                        Event::Start(_) => {
-                            title_slot = false;
-                            self.render_block_event(iter, ev2);
-                        }
-                        Event::Html(h) => {
-                            if title_slot {
-                                if let Some(custom) = alert_title_from_marker(&h) {
-                                    if let Some((_, title)) = alert.as_mut() {
-                                        *title = custom;
-                                    }
-                                }
-                                title_slot = false;
-                            }
-                        }
-                        _ => title_slot = false,
-                    }
+                match kind {
+                    Some(kind) => self.render_alert_blockquote(iter, kind),
+                    None => self.render_note_mark_blockquote(iter),
                 }
-                self.quote_depth -= 1;
-                let inner = std::mem::replace(&mut self.body, saved);
-                let inner = match alert {
-                    // 标题段放在正文前；正文第一段已被 suppress_before 压成 0，间距只由标题段后距提供
-                    Some((kind, title)) => {
-                        format!("{}{}", self.alert_title_xml(kind, &title), inner)
-                    }
-                    None => inner,
-                };
-                self.body.push_str(&self.quote_block_xml(&inner));
-                // 引用块是 1×1 表格，而 Word 里**表格没有段前/段后距**（块间距全靠段落的
-                // `w:spacing`），所以表格后面必须补一个带行高的空段落，否则：
-                //   · 与紧邻的表格被合并成一个（实测 `Tables.Count` 由 2 变 1、左边框连成一条）；
-                //   · 与代码块（`CodeBlock` 样式 `before=0`）、正文段落紧贴（中间没有空隙）。
-                // 间距按版式规范取「表格间距」与下一个块段前的较大值；这同时满足了
-                // 「表格不能是 body 的最后一个元素」。
-                let gap = self.gap_after_table(iter);
-                self.body.push_str(&self.gap_paragraph_twips(gap));
-                self.suppress_before = true;
             }
             Event::Start(Tag::CodeBlock(kind)) => {
                 // 语言标记（围栏块的 info 串第一个词）：前端按「(语言, 代码)」查高亮片段表
@@ -3681,6 +3726,14 @@ fn styles_xml(theme: &DocxTheme, m: &Metrics) -> String {
     s.push_str(&format!(
         "<w:style w:type=\"paragraph\" w:styleId=\"Quote\"><w:name w:val=\"Quote\"/><w:basedOn w:val=\"Normal\"/><w:qFormat/><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"{quote_line}\" w:lineRule=\"auto\"/><w:ind w:left=\"{quote_pad}\" w:right=\"{quote_pad}\" w:firstLine=\"0\" w:firstLineChars=\"0\"/><w:jc w:val=\"left\"/></w:pPr><w:rPr><w:color w:val=\"{quote_color}\"/><w:sz w:val=\"{quote_sz}\"/><w:szCs w:val=\"{quote_sz}\"/></w:rPr></w:style>"
     ));
+    // 普通引用正文（NoteMark 的 Block Text）：段落左边一条细线 + 白色隐形 padding 边框，
+    // 没有表格、没有底色 —— 不会出现 Word 表格网格线。多段由同一段落内的 <w:br/> 合并，
+    // 相邻引用段落由 Word 合并边框，形成连续竖线。
+    s.push_str(&format!(
+        "<w:style w:type=\"paragraph\" w:styleId=\"BlockText\"><w:name w:val=\"Block Text\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:uiPriority w:val=\"9\"/><w:unhideWhenUsed/><w:qFormat/><w:pPr><w:pBdr><w:top w:val=\"single\" w:sz=\"2\" w:space=\"6\" w:color=\"FFFFFF\"/><w:left w:val=\"single\" w:sz=\"16\" w:space=\"8\" w:color=\"{rule}\"/><w:bottom w:val=\"single\" w:sz=\"2\" w:space=\"6\" w:color=\"FFFFFF\"/><w:right w:val=\"single\" w:sz=\"2\" w:space=\"9\" w:color=\"FFFFFF\"/></w:pBdr><w:spacing w:before=\"100\" w:after=\"100\" w:line=\"240\" w:lineRule=\"auto\"/><w:ind w:left=\"{indent}\" w:right=\"{indent}\" w:firstLine=\"0\" w:firstLineChars=\"0\"/><w:jc w:val=\"left\"/><w:textAlignment w:val=\"center\"/></w:pPr></w:style>",
+        rule = NOTE_MARK_QUOTE_RULE_COLOR,
+        indent = NOTE_MARK_QUOTE_INDENT
+    ));
     // 脚注：正文引用标记（上标）与脚注文字段落
     s.push_str(
         "<w:style w:type=\"character\" w:styleId=\"FootnoteReference\"><w:name w:val=\"footnote reference\"/><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr></w:style>",
@@ -3937,7 +3990,7 @@ mod tests {
         assert!(doc.contains("<w:tbl>"), "table missing");
         assert!(doc.contains("CodeBlock"), "code block missing");
         assert!(doc.contains("☑"), "task checkbox missing");
-        assert!(doc.contains("Quote"), "blockquote missing");
+        assert!(doc.contains("BlockText"), "blockquote missing");
 
         // 检查 styles.xml 的主题色
         let mut styles = String::new();
@@ -5070,87 +5123,68 @@ mod tests {
         );
     }
 
-    /// 回归【6】：引用必须是**一个连续容器 + 真实嵌套层级**。
+    /// 普通引用（参考 NoteMark）：段落样式，不用表格 → Word 编辑视图不会出现网格线。
     ///
-    /// 逐段落写 `w:pBdr`/`w:shd` 时每个段落各画一条边框、段间距处断开（WPS 不合并相邻段落边框），
-    /// 看起来「被打断成多个引用、且没有层级」。改为单元格表格：表格连续绘制左边框与底色，
-    /// 嵌套引用是父单元格里的内层表格 —— 层级由单元格外边距递进。
+    /// 同一引用里的多个源段落合并成一个 BlockText 段落（`<w:br/>` 分隔），边框写在样式里；
+    /// 嵌套引用用制表位递进，各层共用同一条左侧竖线。
     #[test]
-    fn quote_is_one_continuous_container_with_nesting() {
+    fn blockquote_is_a_continuous_paragraph_with_nesting() {
         let md = "> 第一段\n>\n> 第二段\n>\n> > 嵌套第二层\n";
         let doc = xml_of(md);
-        assert!(xml_is_well_formed(&doc), "引用表格产生结构不良的 XML: {}", doc);
-        assert_eq!(doc.matches("<w:tbl>").count(), 2, "引用应为表格容器（含嵌套层）: {}", doc);
-        assert_eq!(doc.matches("<w:tr>").count(), 2, "每层引用一个单元格行: {}", doc);
-        // 左边框 3pt（= 预览 4px）强调色，由表格绘制
-        assert!(
-            doc.contains("<w:left w:val=\"single\" w:sz=\"24\" w:space=\"0\" w:color=\"0066CC\"/>"),
-            "引用左边框未由表格绘制: {}", doc
-        );
-        // 段落级边框/底纹全部消失（否则又会断开）
-        assert!(!doc.contains("<w:pBdr>"), "引用仍写段落级边框: {}", doc);
+        assert!(xml_is_well_formed(&doc), "引用段落产生结构不良的 XML: {}", doc);
+        // 普通引用不再使用表格（表格网格线是 Word 里「白线」的来源）
+        assert_eq!(doc.matches("<w:tbl>").count(), 0, "普通引用不应再用表格: {}", doc);
+        // 同层两段合并为一个 BlockText 段，段间用 <w:br/>
         assert_eq!(
-            doc.matches("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"F0F7FF\"/>").count(),
-            4,
-            "底色应由表格与单元格各画一次（两层共 4 处）: {}", doc
+            doc.matches("<w:pStyle w:val=\"BlockText\"/>").count(),
+            2,
+            "应为两层 BlockText 段: {}", doc
         );
-        // 外层一个单元格里同时包含两段（连续容器，不再按段落断开）
-        let first_end = doc.find("</w:tbl>").unwrap();
-        let second_start = doc[doc.find("<w:tbl>").unwrap() + 7..].find("<w:tbl>").unwrap();
+        let first_para = &doc[doc.find("<w:pStyle w:val=\"BlockText\"/>").unwrap()..doc.find("</w:p>").unwrap()];
         assert!(
-            second_start < first_end,
-            "嵌套引用未被包进外层单元格（层级丢失）: {}", doc
+            first_para.contains("第一段") && first_para.contains("第二段"),
+            "同层多段未合并: {}", doc
         );
-        // 两段都在**同一个**单元格里
-        let cell = &doc[doc.find("<w:tc>").unwrap()..first_end];
-        assert!(cell.contains("第一段") && cell.contains("第二段"), "同层多段未在同一容器内: {}", doc);
+        assert!(first_para.contains("<w:br/>"), "合并段缺少 <w:br/> 分隔: {}", doc);
+        // 嵌套层用制表位递进（482 + 1em），而不是新的竖线
+        assert!(doc.contains("<w:tabs><w:tab w:val=\"left\" w:pos=\""), "嵌套层缺少制表位: {}", doc);
+        assert!(doc.contains("<w:r><w:tab/></w:r>"), "嵌套层缺少 Tab: {}", doc);
 
-        // Quote 样式只保留文字色（边框/底色/缩进都交给表格）
+        // 边框/缩进在 BlockText 样式里，document.xml 不写段落边框
+        assert!(!doc.contains("<w:pBdr>"), "引用不应再写段落边框: {}", doc);
         let styles = docx_part("> 引用\n", test_theme(), "word/styles.xml");
-        let quote = style_block(&styles, "Quote");
-        assert!(quote.contains("<w:color w:val=\"333333\"/>"), "引用文字色未跟随正文: {}", quote);
-        assert!(!quote.contains("w:pBdr") && !quote.contains("w:shd"), "Quote 样式不应再画边框/底色: {}", quote);
+        let block = style_block(&styles, "BlockText");
+        assert!(
+            block.contains("<w:left w:val=\"single\" w:sz=\"16\" w:space=\"8\" w:color=\"BFBFBF\"/>"),
+            "左侧竖线样式不对: {}", block
+        );
+        assert!(block.contains("<w:ind w:left=\"482\" w:right=\"482\""), "引用缩进不对: {}", block);
+        assert!(
+            block.contains("<w:spacing w:before=\"100\" w:after=\"100\" w:line=\"240\""),
+            "引用段距不对: {}", block
+        );
+        assert!(block.contains("w:color=\"FFFFFF\""), "BlockText 缺少白色 padding 边框: {}", block);
     }
 
-    /// 回归：两个相邻引用块之间必须有间隔。
-    ///
-    /// 每个引用块是一个 1×1 表格，而 Word 会把**紧邻的表格合并**成一个（实测：文档里两个
-    /// `<w:tbl>` 直接相接时，打开后 `Tables.Count` 仍为 1，视觉上两块粘在一起、左边框连成
-    /// 一条，中间没有任何空隙）。所以两块之间要补一个 1em 高的空段落隔断。
+    /// 两个相邻引用块是两个 BlockText 段：Word 会合并边框，但不会像表格那样合并成一个。
     #[test]
-    fn adjacent_blockquotes_are_not_merged() {
+    fn adjacent_blockquotes_are_two_block_paragraphs() {
         let doc = xml_of("> 第一块\n\n> 第二块\n");
-        assert_eq!(doc.matches("<w:tbl>").count(), 2, "应为两个独立的引用容器: {}", doc);
-        assert!(!doc.contains("</w:tbl><w:tbl>"), "两个引用表格直接相接，Word 会合并: {}", doc);
-        // 间隔段落：紧跟第一个表格之后、精确 1em 行高（16px 正文 → 240 twips）
-        assert!(
-            doc.contains("</w:tbl><w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\""),
-            "缺少引用块之间的间隔段落: {}",
-            doc
-        );
-        // 单个引用块后面同样要留间隔段落（表格没有段后距，否则下文会紧贴引用块底边）
-        let one = xml_of("> 只有一块\n");
-        assert_eq!(one.matches("<w:tbl>").count(), 1, "{}", one);
-        assert!(
-            one.contains("</w:tbl><w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\""),
-            "引用块后缺少间隔段落: {}",
-            one
-        );
+        assert_eq!(doc.matches("<w:tbl>").count(), 0, "普通引用不应再用表格: {}", doc);
+        assert_eq!(doc.matches("<w:pStyle w:val=\"BlockText\"/>").count(), 2, "{}", doc);
+        assert!(doc.contains("第一块") && doc.contains("第二块"), "{}", doc);
     }
 
-    /// 引用块（1×1 表格）与代码块相邻时也必须有间隔。
-    ///
-    /// `CodeBlock` 样式的 `w:spacing before="0"`（段落间距全靠上一段的 `after`），而表格
-    /// 没有段后距 —— 不补段落的话代码块会直接贴着引用块底边。
+    /// 引用是段落，后面的代码块也是段落；间距由样式承担，不再需要表格 gap 段落。
     #[test]
-    fn blockquote_and_code_block_have_gap() {
+    fn blockquote_and_code_block_are_paragraphs() {
         let doc = xml_of("> 引用块\n\n```rust\nlet a = 1;\n```\n");
-        assert!(
-            doc.contains("</w:tbl><w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\""),
-            "引用块与代码块之间缺少间隔段落: {}",
-            doc
-        );
+        assert!(!doc.contains("<w:tbl>"), "普通引用不应再用表格: {}", doc);
+        assert_eq!(doc.matches("<w:pStyle w:val=\"BlockText\"/>").count(), 1, "{}", doc);
         assert_eq!(doc.matches("w:pStyle w:val=\"CodeBlock\"").count(), 1, "{}", doc);
+        let quote_at = doc.find("BlockText").expect("quote");
+        let code_at = doc.find("w:pStyle w:val=\"CodeBlock\"").expect("code");
+        assert!(quote_at < code_at, "引用应在代码块之前: {}", doc);
     }
 
     #[test]
@@ -5176,6 +5210,37 @@ mod tests {
         assert!(doc.contains("<w:t xml:space=\"preserve\">小技巧</w:t>"), "自定义标题丢失: {}", doc);
         assert!(!doc.contains("yizi:alert-title"), "占位注释漏进正文: {}", doc);
         assert!(doc.contains("<w:drawing>"), "缺少图标: {}", doc);
+    }
+
+    #[test]
+    fn gfm_alert_is_paragraph_based_without_tables() {
+        let doc = xml_of("> [!TIP]\n> 正文内容\n");
+        assert!(!doc.contains("<w:tbl>"), "提示块不应再用表格: {}", doc);
+        // 类型色左边框 + 120 twips 内容缩进（NoteMark 的提示块段落）
+        assert!(
+            doc.contains("<w:pBdr><w:left w:val=\"single\" w:sz=\"16\" w:space=\"6\" w:color=\"1F883D\"/></w:pBdr>"),
+            "提示块缺少类型色左边框: {}", doc
+        );
+        assert!(doc.contains("<w:ind w:left=\"120\"/>"), "提示块缺少内容缩进: {}", doc);
+        // 纯段落提示块：标题与正文合并成一个 Word 段落
+        assert_eq!(doc.matches("<w:pBdr>").count(), 1, "标题与正文应合并为一段: {}", doc);
+        let start = doc.find("<w:pBdr>").unwrap();
+        let end = doc[start..].find("</w:p>").unwrap() + start;
+        let para = &doc[start..end];
+        assert!(para.contains(">Tip</w:t>"), "标题缺失: {}", para);
+        assert!(para.contains("正文内容"), "正文缺失: {}", para);
+        assert!(para.contains("<w:br/>"), "标题与正文之间缺少换行: {}", para);
+    }
+
+    #[test]
+    fn alert_with_block_body_applies_type_rule_to_body_paragraphs() {
+        let doc = xml_of("> [!WARNING]\n> 正文\n>\n> - 列表项\n");
+        assert!(!doc.contains("<w:tbl>"), "提示块不应再用表格: {}", doc);
+        assert!(
+            doc.matches("<w:pBdr><w:left w:val=\"single\" w:sz=\"16\" w:space=\"6\" w:color=\"9A6700\"/></w:pBdr>").count() >= 2,
+            "提示块正文段落缺少类型色边框: {}", doc
+        );
+        assert!(doc.contains("列表项"), "列表内容丢失: {}", doc);
     }
 
     #[test]
@@ -6023,5 +6088,6 @@ mod tests {
             "仍有 webp 部件: {:?}", names
         );
     }
+
 }
 

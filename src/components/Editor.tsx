@@ -13,6 +13,8 @@ import { useEditorStore } from '../stores/editorStore'
 import { type EditorLayout, isSourceOpen, isVisualOpen } from '../lib/editorLayout'
 import { findOutlineByLine, computeOutlineItems } from '../lib/headingId'
 import { numberOrderedLines } from '../lib/listFormat'
+import { listIndentMore, listIndentLess } from '../lib/listIndent'
+import { sourceMonoExtension } from '../lib/cm-source-mono'
 import { findMarkerNbspOffsets } from '../lib/markdownMarkerNbsp'
 import { toggleTaskAtLine, taskEnterAction } from '../lib/taskList'
 import { completeTaskContinuation } from '../lib/taskListEnter'
@@ -1368,6 +1370,8 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
         lineWrappingCompartment.of(wordWrap ? EditorView.lineWrapping : []),
         themeCompartment.of(buildEditorTheme(fontFamily, String(fontSize), String(lineHeight), cursorStyle)),
         syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+        // 源码栏：行首空白与 Markdown 标记用等宽（正文保持编辑器字体，像 Typora）
+        sourceMonoExtension(),
         drawSelection(),
         indentOnInput(),
         bracketMatching(),
@@ -1430,8 +1434,10 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
         // 任务列表回车续写：必须压过 markdownKeymap 自带的 Enter（只补 `- `）
         Prec.highest(keymap.of([{ key: 'Enter', run: taskListEnter }])),
         keymap.of([
+        // 列表 Tab 缩进放到 indentWithTab 前面：非列表行命令返回 false，仍由默认绑定处理
+        { key: 'Tab', run: listIndentMore, shift: listIndentLess },
         ...defaultKeymap, ...historyKeymap, ...searchKeymap.filter(k => !(k.key === 'Mod-f' && 'run' in k)), ...completionKeymap, indentWithTab,
-        
+
       ]),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
@@ -1613,6 +1619,8 @@ const Editor = forwardRef<EditorRef, EditorProps>(({ content, onChange, onSearch
         frontMatterLines,
         Prec.highest(keymap.of([{ key: 'Enter', run: taskListEnter }])),
         keymap.of([
+          // 列表 Tab 缩进放到 indentWithTab 前面：非列表行命令返回 false，仍由默认绑定处理
+          { key: 'Tab', run: listIndentMore, shift: listIndentLess },
           ...defaultKeymap,
           ...historyKeymap,
           ...searchKeymap.filter((k) => !(k.key === 'Mod-f' && 'run' in k)),

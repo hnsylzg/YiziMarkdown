@@ -10,6 +10,7 @@
 import { postRender as pluginPostRender } from '../plugins/registry'
 import { postRenderKatex } from '../renderers/katex'
 import { postRenderMermaid, renderMermaidSvgForExport } from '../renderers/mermaid'
+import { readDiagramSource } from './diagramSource.ts'
 import { readThemePalette } from './themePalette'
 import { resolveLocalImageSrc } from './localImages'
 import { invokeTauri, invokeTauriOrThrow } from './tauri'
@@ -345,7 +346,7 @@ export class PptxFrame {
     const els = Array.from(this.slideEl.querySelectorAll<HTMLElement>('.mermaid'))
     const palette = readThemePalette(this.slideEl)
     for (const el of els) {
-      const code = el.getAttribute('data-source') || el.textContent || ''
+      const code = readDiagramSource(el)
       if (!code.trim()) continue
       const svgEl = el.querySelector('svg')
       const rect = svgEl ? rectOf(svgEl) : null

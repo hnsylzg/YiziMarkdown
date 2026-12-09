@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { ensureKatex, isKatexReady } from '../src/renderers/katex.ts'
+import { fitMarkmapToWidth, markmapThemeTokens } from '../src/renderers/markmap.ts'
 import { getMarkdownIt, renderMarkdown } from '../src/lib/markdownRenderer.ts'
 import { toggleTaskAtLine } from '../src/lib/taskList.ts'
 
@@ -118,6 +119,51 @@ test('markmap 围栏渲染为占位块并保留源码', () => {
 test('markmap 大小写与 info string 后缀都能识别', () => {
   const html = getMarkdownIt().render('```Markmap title="demo"\n# 根\n```')
   assert.ok(html.includes('class="markmap"'), html)
+})
+
+// ====== markmap 导出尺寸：与可视化栏同一套「按宽度适配、高度自然增长」 ======
+
+test('markmap 导出按宽度适配，高度随内容增长（不再压进 360px）', () => {
+  const fit = fitMarkmapToWidth(832, 998, 900)
+  assert.equal(fit.scale, 1, '宽度放得下时不应缩小')
+  assert.equal(fit.height, 1014, '高度应为内容高度 + 上下留白，而不是固定 360')
+  assert.equal(fit.x, 8)
+  assert.equal(fit.y, 8)
+})
+
+test('超宽 markmap 等比缩到容器宽度（与实时栏规则一致）', () => {
+  const fit = fitMarkmapToWidth(1800, 400, 900)
+  const scale = (900 - 16) / 1800
+  assert.ok(Math.abs(fit.scale - scale) < 1e-12)
+  assert.equal(fit.height, Math.round(400 * scale + 16))
+})
+
+test('markmap 居中时在容器内水平居中', () => {
+  const fit = fitMarkmapToWidth(400, 300, 900, 'center')
+  assert.equal(fit.scale, 1)
+  assert.equal(fit.x, (900 - 400) / 2)
+})
+
+test('DOCX markmap 主题 token 跟随白纸 palette，分支色沿用默认', () => {
+  const tokens = markmapThemeTokens(
+    { 'mm-text': '#333333', 'mm-branch-1': '#aabbcc' },
+    {
+      bg: '#ffffff',
+      text: '#1a2538',
+      accent: '#2563eb',
+      surface: '#f5f5f5',
+      border: '#dddddd',
+      secondaryText: '#666666',
+      fontFamily: 'sans-serif',
+      fontMono: 'monospace',
+      isDark: false,
+    },
+  )
+  assert.equal(tokens['mm-text'], '#1a2538')
+  assert.equal(tokens['mm-bg'], '#ffffff')
+  assert.equal(tokens['mm-link'], '#2563eb')
+  assert.equal(tokens['mm-code-bg'], '#f5f5f5')
+  assert.equal(tokens['mm-branch-1'], '#aabbcc')
 })
 
 // ====== renderSanitizedMarkdown：预览 HTML 必须经过用户 HTML 清洗 ======

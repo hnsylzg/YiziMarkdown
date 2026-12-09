@@ -11,6 +11,7 @@
 import type MarkdownIt from 'markdown-it'
 import { readThemePalette, type ThemePalette } from '../lib/themePalette.ts'
 import { normalizeMermaidSource } from '../lib/mermaidSource.ts'
+import { readDiagramSource, rememberDiagramSource } from '../lib/diagramSource.ts'
 import { buildMermaidConfig } from './mermaidTheme.ts'
 
 let mermaidModule: any = null
@@ -79,8 +80,11 @@ export async function postRenderMermaid(container: HTMLElement, palette?: ThemeP
   await enqueue(async () => {
     mermaidModule.initialize(buildMermaidConfig(theme, { htmlLabels }))
     for (const el of els) {
-      const code = el.getAttribute('data-source') || el.textContent || ''
+      const code = readDiagramSource(el)
       if (!code.trim()) continue
+      // 渲染会把 innerHTML 换成 SVG；源码必须先写回 data-source，否则下次
+      // 重新渲染 / 导出只能读到 SVG 里的 <style> 文本（见 lib/diagramSource.ts）。
+      rememberDiagramSource(el, code)
       try {
         const id = `mmd-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
         const { svg } = await mermaidModule.render(id, normalizeMermaidSource(code))

@@ -36,6 +36,17 @@ const iframeSrc = `${location.origin}/smoke/frame.html`
 parts.push('## 嵌入测试', '', `<iframe src="${iframeSrc}" width="480" height="270"></iframe>`, '')
 headingCount++
 
+// 列表里的行内标记：回归用。列表行用负 text-indent 做悬挂缩进，
+// 展开态标记不能被它拽偏（见 smoke-live.mjs 的对齐断言）。
+parts.push(
+  '- 列表项 **粗体** 文字',
+  '- 第二项普通文字',
+  '  - 嵌套 **粗体** 文字',
+  '',
+  '普通段落 **粗体** 文字',
+  '',
+)
+
 const doc = parts.join('\n')
 
 const view = new EditorView({

@@ -251,6 +251,35 @@ function taskCheckboxWidget(checked: boolean, pos: number) {
 
 const fencedLine = lineClass('cm-md-fenced-line')
 const headingLine = (level: number) => lineClass(`cm-md-heading-line cm-md-heading-line-${level}`)
+// 引用块首/末行：承担主题 blockquote 的上下 padding。
+// 每一级引用给一个 level class，CSS 把各层的变量相加（见 liveEditTheme）；
+// 这样同一行是多级引用的首/末行时按层叠加，且每层可以用不同 padding
+// （第 1 层主题值，嵌套层按 NoteMark 的递减值）。
+const quoteFirstByLevel = new Map<number, Decoration>()
+const quoteLastByLevel = new Map<number, Decoration>()
+function quoteFirstLine(level: number): Decoration {
+  const n = Math.min(4, Math.max(1, level))
+  let deco = quoteFirstByLevel.get(n)
+  if (!deco) {
+    deco = Decoration.line({ class: `cm-md-quote-first cm-md-quote-first-${n}` })
+    quoteFirstByLevel.set(n, deco)
+  }
+  return deco
+}
+function quoteLastLine(level: number): Decoration {
+  const n = Math.min(4, Math.max(1, level))
+  let deco = quoteLastByLevel.get(n)
+  if (!deco) {
+    deco = Decoration.line({ class: `cm-md-quote-last cm-md-quote-last-${n}` })
+    quoteLastByLevel.set(n, deco)
+  }
+  return deco
+}
+// 嵌套引用前面有兄弟块时增加一次引入间距（NoteMark 的
+// `blockquote > * + blockquote { margin-block-start: .5em }`）。
+// 用透明 border-top 实现：它在 padding box 外，覆盖层会把它排除在外，
+// 所以间距由外层引用的底色承担，而不是内层背景。
+const quoteIntroGapLine = lineClass('cm-md-quote-intro-gap')
 
 // 脚注装饰：编号与预览全面对齐 —— markdown-it-footnote 按「引用首次出现顺序」重编号
 // （字面标签 [^abc] 也渲染为 [1]），live 用同款全文编号映射 + widget 渲染，两模式同号同观感。
@@ -601,6 +630,18 @@ function buildDecorations(view: EditorView): DecorationSet {
   const tree = syntaxTree(view.state)
   const ranges: Range<Decoration>[] = []
   const seenQuoteLines = new Set<number>()
+  // 行 → 在这一行开始/结束的引用层级集合（同一行可有多级）
+  const quoteStartLevels = new Map<number, Set<number>>()
+  const quoteEndLevels = new Map<number, Set<number>>()
+  // 需要「引入间距」的嵌套引用首行（前面有兄弟块）
+  const quoteIntroLines = new Set<number>()
+  // 同一 Blockquote 节点可能被相邻的可见区间各扫一次，只计一次
+  const seenQuoteNodes = new Set<unknown>()
+  const addQuoteLevel = (map: Map<number, Set<number>>, from: number, level: number) => {
+    let set = map.get(from)
+    if (!set) { set = new Set(); map.set(from, set) }
+    set.add(Math.min(4, Math.max(1, level)))
+  }
   const seenFencedLines = new Set<number>()
   const seenHeadingLines = new Set<number>()
   const seenHrLines = new Set<number>()
@@ -1019,6 +1060,29 @@ function buildDecorations(view: EditorView): DecorationSet {
           const quoteCls = alert
             ? `cm-md-quote-line cm-md-alert-line cm-md-alert-${alert.type}`
             : 'cm-md-quote-line'
+          // 主题 blockquote 的上下 padding 落在引用块首/末行。lezer 的
+          // Blockquote 范围可能把结束后的外层 `>` 行也算进来，先按引用深度裁掉。
+          let quoteLevel = 0
+          for (let p: any = node.node; p; p = p.parent) {
+            if (p.name === 'Blockquote') quoteLevel++
+          }
+          quoteLevel = Math.min(4, quoteLevel)
+          let firstLn = sL
+          let lastLn = eL
+          while (firstLn < lastLn && quoteDepthOf(view.state.doc.line(firstLn).text) < quoteLevel) firstLn++
+          while (lastLn > firstLn && quoteDepthOf(view.state.doc.line(lastLn).text) < quoteLevel) lastLn--
+          const firstFrom = view.state.doc.line(firstLn).from
+          const lastFrom = view.state.doc.line(lastLn).from
+          if (!seenQuoteNodes.has(node.node)) {
+            seenQuoteNodes.add(node.node)
+            addQuoteLevel(quoteStartLevels, firstFrom, quoteLevel)
+            addQuoteLevel(quoteEndLevels, lastFrom, quoteLevel)
+            // NoteMark：嵌套引用前面有任意兄弟块时只加一次引入间距；
+            // 提示块（.md-alert）不参与这条规则。
+            if (quoteLevel >= 2 && !alert && node.node.prevSibling) {
+              quoteIntroLines.add(firstFrom)
+            }
+          }
           for (let ln = sL; ln <= eL; ln++) {
             const lo = view.state.doc.line(ln)
             if (seenQuoteLines.has(lo.from)) continue
@@ -1182,6 +1246,14 @@ function buildDecorations(view: EditorView): DecorationSet {
       },
     })
   }
+  // 引用块首/末行：按「这一行开始/结束的层级」叠加对应 padding
+  for (const [from, levels] of quoteStartLevels) {
+    for (const level of levels) ranges.push(quoteFirstLine(level).range(from))
+  }
+  for (const [from, levels] of quoteEndLevels) {
+    for (const level of levels) ranges.push(quoteLastLine(level).range(from))
+  }
+  for (const from of quoteIntroLines) ranges.push(quoteIntroGapLine.range(from))
   // 脚注：引用编号与定义块（含多行/多段续行）来自 liveSyntax.analyzeFootnotes。
   // 与 caret-reveal 模型一致：光标所在行显示原始语法（保持可编辑）。
   const firstDefLineIdx = footnoteAnalysis.firstDefinitionLine
@@ -1412,6 +1484,14 @@ interface QuoteOverlayBox {
   height: number
   left: number
   width: number
+  /** 实际首/末行（1 基），用于判断与父级是否共享边 */
+  startLine: number
+  endLine: number
+  /** 与父级共享首/末行时累积的覆盖层内缩（只影响背景盒，不影响行高） */
+  edgeInsetTop: number
+  edgeInsetBottom: number
+  /** 提示块类型（note/tip/…）；普通引用为 null */
+  alert: string | null
 }
 
 /** 找到位置所在的行元素；虚拟化/未渲染时返回 null，避免拿到邻近行的错误几何。 */
@@ -1449,11 +1529,28 @@ function collectQuoteOverlayBoxes(view: EditorView): QuoteOverlayBox[] {
     return Number.isFinite(n) ? n : fallback
   }
   const barOffset = px('--live-quote-bar-offset', 0)
-  // 首层沿用主题缩进，但嵌套层级之间用应用固定的 18px 步长
-  // （--live-quote-step）—— 主题没有「每级缩进」这个量。
-  const step = px('--live-quote-step', 18)
-  const rightUnit = px('--live-quote-right-unit', 0)
   const marginRight = px('--live-quote-margin-right', 0)
+  // 每级引用的左右内边距：与普通引用一致（主题 border + padding），
+  // 逐层累加（NoteMark 的最新规则：左右不递减，只压缩上下）。
+  // level 是 0 基盒子层级，对应文本深度 level + 1。
+  const padForLevel = (level: number) => level <= 0
+    ? barOffset
+    : px(`--live-quote-pad-${Math.min(4, level)}`, barOffset)
+  const rightForLevel = (level: number) => level <= 0
+    ? marginRight
+    : px(`--live-quote-right-${Math.min(4, level)}`, marginRight)
+  // 父级（深度 = 子盒子 level）的上下 padding：第 1 层主题值，
+  // 第 2 层 0.375rem，第 3 层及更深 0.25rem。
+  const padTopForLevel = (level: number) => level <= 1
+    ? px('--live-quote-pad-top-1', 0)
+    : level === 2
+      ? px('--live-quote-pad-top-2', 0)
+      : px('--live-quote-pad-top-3', 0)
+  const padBottomForLevel = (level: number) => level <= 1
+    ? px('--live-quote-pad-bottom-1', 0)
+    : level === 2
+      ? px('--live-quote-pad-bottom-2', 0)
+      : px('--live-quote-pad-bottom-3', 0)
   const contentRect = view.contentDOM.getBoundingClientRect()
   const contentPaddingTop = Number.parseFloat(getComputedStyle(view.contentDOM).paddingTop) || 0
   // lineBlock 坐标以内容 border box 为原点且不含 content padding；换算成
@@ -1507,14 +1604,47 @@ function collectQuoteOverlayBoxes(view: EditorView): QuoteOverlayBox[] {
       const gr = geomEl.getBoundingClientRect()
       const lineLeft = gr.left - scrollerRect.left + scrollLeft
       const lineWidth = gr.width
-      // 第 0 层用主题的 margin；之后每层只偏移固定的 18px 步长。
-      const levelOffset = level === 0 ? 0 : level * step
-      const left = lineLeft + barOffset + levelOffset
-      const width = lineWidth - (barOffset + levelOffset) - (level * rightUnit + marginRight)
+      // 每层用与普通引用一致的左右内边距累计偏移
+      const leftPad = padForLevel(level)
+      const rightPad = rightForLevel(level)
+      const left = lineLeft + leftPad
+      const width = lineWidth - leftPad - rightPad
       if (!(width > 0)) return
-      boxes.push({ level, top, height: bottom - top, left, width })
+      boxes.push({
+        level, top, height: bottom - top, left, width,
+        startLine: startLn, endLine: endLn,
+        edgeInsetTop: 0, edgeInsetBottom: 0,
+        alert: alertInfoOf(startLine.text)?.type ?? null,
+      })
     },
   })
+
+  // 嵌套引用的覆盖层：与父级共享首/末行时，按父级 padding 完整内缩
+  // （和 Typora 嵌套 blockquote 一致：每层盒子的边缘都在父级 content box 内）。
+  // 行上的 padding 已按层数叠加，所以内缩不会盖到文字。
+  for (let i = 0; i < boxes.length; i++) {
+    const box = boxes[i]
+    if (box.level === 0) continue
+    // 父级 = 前面最近的、层级少一且范围包含当前盒子的盒子（树遍历顺序保证父在前）
+    let parent: QuoteOverlayBox | null = null
+    for (let j = i - 1; j >= 0; j--) {
+      const cand = boxes[j]
+      if (cand.level !== box.level - 1) continue
+      if (cand.startLine <= box.startLine && cand.endLine >= box.endLine) {
+        parent = cand
+        break
+      }
+    }
+    if (!parent) continue
+    if (box.startLine === parent.startLine) {
+      box.edgeInsetTop = parent.edgeInsetTop + padTopForLevel(box.level)
+      box.top += box.edgeInsetTop
+    }
+    if (box.endLine === parent.endLine) {
+      box.edgeInsetBottom = parent.edgeInsetBottom + padBottomForLevel(box.level)
+    }
+    box.height = Math.max(0, box.height - box.edgeInsetTop - box.edgeInsetBottom)
+  }
   return boxes
 }
 
@@ -1528,6 +1658,8 @@ function renderQuoteOverlayBoxes(layer: HTMLElement, boxes: QuoteOverlayBox[]): 
       layer.appendChild(box)
     }
     const b = boxes[i]
+    if (b.alert) box.dataset.alert = b.alert
+    else delete box.dataset.alert
     box.style.top = `${b.top}px`
     box.style.left = `${b.left}px`
     box.style.width = `${b.width}px`
@@ -1626,6 +1758,35 @@ export const liveEditTheme = EditorView.theme({
     fontWeight: 'var(--live-quote-weight, 400)',
     textAlign: 'var(--live-quote-align, start)',
   },
+  // 提示块文字颜色：按类型取主题 .md-alert-* 的计算颜色
+  '.cm-md-quote-line.cm-md-alert-note': { color: 'var(--live-alert-note-fg, var(--live-quote-fg))' },
+  '.cm-md-quote-line.cm-md-alert-tip': { color: 'var(--live-alert-tip-fg, var(--live-quote-fg))' },
+  '.cm-md-quote-line.cm-md-alert-important': { color: 'var(--live-alert-important-fg, var(--live-quote-fg))' },
+  '.cm-md-quote-line.cm-md-alert-warning': { color: 'var(--live-alert-warning-fg, var(--live-quote-fg))' },
+  '.cm-md-quote-line.cm-md-alert-caution': { color: 'var(--live-alert-caution-fg, var(--live-quote-fg))' },
+  // 引用块上下 padding：第 1 层用主题 blockquote，嵌套层按 NoteMark 的
+  // 递减值（0.375rem / 0.25rem）。同一行是多级引用的首/末行时，各层变量
+  // 相加（不是同一份 padding 乘层数）。双写类名压过 .cm-line 的 padding。
+  '.cm-md-quote-first-1': { '--quote-pad-top-1': 'var(--live-quote-pad-top-1, 0px)' },
+  '.cm-md-quote-first-2': { '--quote-pad-top-2': 'var(--live-quote-pad-top-2, 0px)' },
+  '.cm-md-quote-first-3': { '--quote-pad-top-3': 'var(--live-quote-pad-top-3, 0px)' },
+  '.cm-md-quote-first-4': { '--quote-pad-top-4': 'var(--live-quote-pad-top-4, 0px)' },
+  '.cm-md-quote-first.cm-md-quote-first': {
+    paddingTop: 'calc(var(--quote-pad-top-1, 0px) + var(--quote-pad-top-2, 0px) + var(--quote-pad-top-3, 0px) + var(--quote-pad-top-4, 0px))',
+  },
+  '.cm-md-quote-last-1': { '--quote-pad-bottom-1': 'var(--live-quote-pad-bottom-1, 0px)' },
+  '.cm-md-quote-last-2': { '--quote-pad-bottom-2': 'var(--live-quote-pad-bottom-2, 0px)' },
+  '.cm-md-quote-last-3': { '--quote-pad-bottom-3': 'var(--live-quote-pad-bottom-3, 0px)' },
+  '.cm-md-quote-last-4': { '--quote-pad-bottom-4': 'var(--live-quote-pad-bottom-4, 0px)' },
+  '.cm-md-quote-last.cm-md-quote-last': {
+    paddingBottom: 'calc(var(--quote-pad-bottom-1, 0px) + var(--quote-pad-bottom-2, 0px) + var(--quote-pad-bottom-3, 0px) + var(--quote-pad-bottom-4, 0px))',
+  },
+  // 嵌套引用的引入间距（NoteMark: blockquote > * + blockquote { margin-block-start: .5em }）。
+  // 用透明 border-top：它在 padding box 外，覆盖层计算 top 时会减掉边框，
+  // 所以这段间距显示为外层引用的底色，而不是内层背景。
+  '.cm-md-quote-intro-gap.cm-md-quote-intro-gap': {
+    borderTop: 'var(--live-quote-intro-gap, 0.5em) solid transparent',
+  },
   // 引用里的标题保留标题自己的字重，但**对齐跟随引用正文**：主题的 h1 居中
   // 规则只用于普通标题，引用里如果也居中会让标题离竖条忽远忽近。标题与正文
   // 共用同一条左边线（以及同一套引用缩进）。
@@ -1665,6 +1826,27 @@ export const liveEditTheme = EditorView.theme({
     borderTopRightRadius: 'var(--live-quote-radius-tr, 0px)',
     borderBottomLeftRadius: 'var(--live-quote-radius-bl, 0px)',
     borderBottomRightRadius: 'var(--live-quote-radius-br, 0px)',
+  },
+  // 提示块覆盖层：按类型使用主题 .md-alert-* 的背景/左边框色
+  '.cm-md-quote-overlay[data-alert="note"]': {
+    backgroundColor: 'var(--live-alert-note-bg, var(--live-quote-bg))',
+    borderLeftColor: 'var(--live-alert-note-bar, var(--live-quote-bar))',
+  },
+  '.cm-md-quote-overlay[data-alert="tip"]': {
+    backgroundColor: 'var(--live-alert-tip-bg, var(--live-quote-bg))',
+    borderLeftColor: 'var(--live-alert-tip-bar, var(--live-quote-bar))',
+  },
+  '.cm-md-quote-overlay[data-alert="important"]': {
+    backgroundColor: 'var(--live-alert-important-bg, var(--live-quote-bg))',
+    borderLeftColor: 'var(--live-alert-important-bar, var(--live-quote-bar))',
+  },
+  '.cm-md-quote-overlay[data-alert="warning"]': {
+    backgroundColor: 'var(--live-alert-warning-bg, var(--live-quote-bg))',
+    borderLeftColor: 'var(--live-alert-warning-bar, var(--live-quote-bar))',
+  },
+  '.cm-md-quote-overlay[data-alert="caution"]': {
+    backgroundColor: 'var(--live-alert-caution-bg, var(--live-quote-bg))',
+    borderLeftColor: 'var(--live-alert-caution-bar, var(--live-quote-bar))',
   },
   // 双写类名提升特异性：CodeMirror 的 `.cm-line` padding 规则会吃掉单类声明。
   // 左/右缩进由主题 blockquote 的 computed 几何算出来（--live-quote-pad/right-N）；
@@ -1928,6 +2110,11 @@ export const liveEditTheme = EditorView.theme({
   // 高度图（标题行的 font-size/padding 过渡同理）⇒ 之后点击的坐标映射整体
   // 偏移，表现为「点行尾却落到前两个字」「要点好几次」。
   '.cm-md-hiding-span': {
+    // 列表标记行用负 text-indent 做悬挂缩进，inline-block 会把 text-indent
+    // 继承进自己的首行：展开标记（`**` / `[]()` 等）时内容被向左拽走，
+    // 嵌套列表越深偏得越多（表现为标记叠在前面的文字上）。与圆点 / 编号 /
+    // checkbox 槽一样，在标记槽内归零。
+    textIndent: '0',
     opacity: '0',
     maxWidth: '0',
     overflow: 'hidden',

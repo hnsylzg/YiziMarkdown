@@ -1271,6 +1271,16 @@ a {
   text-align: inherit;
 }
 
+/* 代码按源码原样显示：关闭编程字体的连字。
+   JetBrains Mono / Fira Code 会把 `|>` 画成一个三角箭头 —— R 4.1+ 的原生
+   管道符看起来就不是 `|>` 了。预览 / 实时代码块 / 阅读 / 演示 / 导出
+   （globals.css 会被内联进独立 HTML）统一在这里关掉；编辑正文行另由
+   .cm-line 的 font-variant-ligatures 关闭，两边保持一致。 */
+code,
+pre {
+  font-variant-ligatures: none;
+}
+
 .editor-content code {
   font-family: var(--font-mono);
   font-size: 0.9em;

@@ -47,6 +47,18 @@ export function syncLiveThemeTokens(themeName: string): void {
     bq.appendChild(h)
   }
   host.appendChild(bq)
+  // 提示块按类型取色：Typora/GitHub 的 alert 有自己的边框与背景色，
+  // 不能只看普通 blockquote（否则实时栏所有提示块都是引用绿）。
+  const ALERT_TYPES = ['note', 'tip', 'important', 'warning', 'caution'] as const
+  const alertProbes = ALERT_TYPES.map((type) => {
+    const alert = document.createElement('blockquote')
+    alert.className = `md-alert md-alert-${type}`
+    const ap = document.createElement('p')
+    ap.textContent = 'x'
+    alert.appendChild(ap)
+    host.appendChild(alert)
+    return { type, el: alert }
+  })
   document.body.appendChild(host)
   try {
     const root = document.documentElement.style
@@ -73,21 +85,50 @@ export function syncLiveThemeTokens(themeName: string): void {
       ? 0 : px(bqCs.borderRightWidth)
     const marginL = px(bqCs.marginLeft)
     const marginR = px(bqCs.marginRight)
-    // 主题只定义单层 blockquote 的 padding/margin，没有「每级嵌套缩进」这个
-    // token。实时栏统一用 18px 的逐级步长：首层和嵌套层都按同一个步长排，
-    // 不再让主题 padding 在首层单算一次、之后逐级叠加。
-    const LIVE_QUOTE_STEP_PX = Math.max(18, borderL + 6)
-    // 首层文本至少要让开主题 margin / 竖条，避免文本压到竖条上。
-    const leftUnit = Math.max(LIVE_QUOTE_STEP_PX, marginL + borderL)
-    const rightUnit = marginR + borderR + px(bqCs.paddingRight)
-    root.setProperty('--live-quote-step', `${LIVE_QUOTE_STEP_PX}px`)
-    root.setProperty('--live-quote-right-unit', `${rightUnit}px`)
+    // 上下 padding：实时栏的引用没有真正的 <blockquote> 盒子，改由引用块
+    // 首行/末行承担（cm-live-render 的 .cm-md-quote-first/last），覆盖层
+    // 跟随行盒几何，所以背景/边框也会一起带上这段留白。
+    const padTop = px(bqCs.paddingTop)
+    const padBottom = px(bqCs.paddingBottom)
+    // 嵌套引用：参考 NoteMark 的最新规则（base.css）——
+    // 左右内边距与普通引用一致；只压缩上下 padding（第 2 层 0.375rem、
+    // 第 3 层及更深 0.25rem），并清除上下 margin，避免纵向逐层累加。
+    const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+    const NESTED_BLOCK = 0.375 * rem
+    const DEEP_BLOCK = 0.25 * rem
+    const padL = px(bqCs.paddingLeft)
+    const padR = px(bqCs.paddingRight)
     root.setProperty('--live-quote-margin-right', `${marginR}px`)
     root.setProperty('--live-quote-bar-offset', `${marginL}px`)
     root.setProperty('--live-quote-bar-w', `${borderL}px`)
     root.setProperty('--live-quote-bar', borderL > 0 ? bqCs.borderLeftColor : 'transparent')
     root.setProperty('--live-quote-fg', bqCs.color)
     root.setProperty('--live-quote-bg', bqCs.backgroundColor)
+    // 上下 padding：第 1 层用主题 blockquote，嵌套层用 NoteMark 的递减值
+    root.setProperty('--live-quote-pad-top-1', `${padTop}px`)
+    root.setProperty('--live-quote-pad-bottom-1', `${padBottom}px`)
+    root.setProperty('--live-quote-pad-top-2', `${NESTED_BLOCK}px`)
+    root.setProperty('--live-quote-pad-bottom-2', `${NESTED_BLOCK}px`)
+    for (let depth = 3; depth <= 4; depth++) {
+      root.setProperty(`--live-quote-pad-top-${depth}`, `${DEEP_BLOCK}px`)
+      root.setProperty(`--live-quote-pad-bottom-${depth}`, `${DEEP_BLOCK}px`)
+    }
+    // 各类型提示块的背景 / 左边框 / 文字色
+    for (const { type, el } of alertProbes) {
+      const cs = getComputedStyle(el)
+      const bg = cs.backgroundColor
+      if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') {
+        root.setProperty(`--live-alert-${type}-bg`, bg)
+      } else {
+        root.removeProperty(`--live-alert-${type}-bg`)
+      }
+      if (cs.borderLeftWidth !== '0px') {
+        root.setProperty(`--live-alert-${type}-bar`, cs.borderLeftColor)
+      } else {
+        root.removeProperty(`--live-alert-${type}-bar`)
+      }
+      root.setProperty(`--live-alert-${type}-fg`, cs.color)
+    }
     root.setProperty('--live-quote-font-style', bqCs.fontStyle)
     root.setProperty('--live-quote-weight', bqCs.fontWeight)
     root.setProperty('--live-quote-align', bqCs.textAlign)
@@ -101,10 +142,15 @@ export function syncLiveThemeTokens(themeName: string): void {
     root.setProperty('--live-quote-radius-tr', bqCs.borderTopRightRadius)
     root.setProperty('--live-quote-radius-bl', bqCs.borderBottomLeftRadius)
     root.setProperty('--live-quote-radius-br', bqCs.borderBottomRightRadius)
+    // 水平内边距：每一层都用主题 blockquote 的 border + padding（与普通
+    // 引用一致，不再递减）；逐层累加，得到每层正文的左边和右侧留白。
+    let left = marginL + borderL + padL
+    let right = marginR + borderR + padR
     for (let depth = 1; depth <= 4; depth++) {
-      // 首层已按统一步长算；之后每级再累加同一个步长。
-      root.setProperty(`--live-quote-pad-${depth}`, `${leftUnit + (depth - 1) * LIVE_QUOTE_STEP_PX}px`)
-      root.setProperty(`--live-quote-right-${depth}`, `${rightUnit * depth}px`)
+      root.setProperty(`--live-quote-pad-${depth}`, `${left}px`)
+      root.setProperty(`--live-quote-right-${depth}`, `${right}px`)
+      left += borderL + padL
+      right += borderR + padR
     }
   } finally {
     host.remove()

@@ -4,7 +4,8 @@
  * Rust 侧 `export_docx` 直接解析 Markdown，看不到预览 DOM，所以几类「预览里已经不是
  * Markdown 代码」的内容必须在这里先落成 Rust 认识的形式：
  *   · `[toc]` → `<!--yizi:toc-->` 标记，Rust 侧在该处输出 Word 的 TOC 域（见 TOC_MARKER）；
- *   · ` ```mermaid ` 围栏 → `data:image/svg+xml;base64,…` 图片（Rust 会转成 PNG/SVG 嵌入）；
+ *   · ` ```mermaid ` / ` ```markmap ` 围栏 → 图片 data URL（DOCX 侧由浏览器栅格化成
+ *     PNG；Markmap 的 foreignObject 标签先拍平为 SVG <text> 再栅格化，避免 resvg/Word 丢标签）；
  *   · 提示块自定义标题 → `<!--yizi:alert-title:base64-->` 标记（见 DOCX_ALERT_TITLE_MARKER）。
  *
  * 这里只做纯文本变换（Mermaid 的实际渲染由调用方注入），便于单元测试。
@@ -55,18 +56,31 @@ export function buildTocMarkdown(markdown: string): string {
   return tocToMarkdownList(collectTocItems(md.parse(body, {})))
 }
 
+/** 图表渲染结果：data URL / SVG 字符串，或带显示宽度的图片（NoteMark 式尺寸策略）。 */
+export type DiagramImage = { src: string; width?: number }
+export type RenderDiagramImage = (code: string) => Promise<string | DiagramImage | null>
+
 /**
- * 把每个 ```mermaid 围栏替换成 SVG 图片。
- * 渲染失败 / 插件未启用时保留原代码块（绝不静默丢内容）。
+ * 把每个指定语言的围栏替换成图片。
+ *
+ * 渲染器可以返回：
+ *   · **完整 data URL**（DOCX 里优先走浏览器栅格化的 PNG）；
+ *   · 带 `width` 的对象（按 NoteMark 的尺寸策略，用 HTML `<img width>` 精确控制
+ *     Word 里的显示宽度，且不会被放大）；
+ *   · SVG 字符串（由这里包成 SVG data URL，保持原有单元测试与回退路径）。
+ * 渲染失败 / 返回空时保留原代码块（绝不静默丢内容）。
  */
-export async function replaceMermaidFences(
+async function replaceFences(
   markdown: string,
-  renderSvg: (code: string) => Promise<string | null>,
+  lang: string,
+  alt: string,
+  renderImage: RenderDiagramImage,
 ): Promise<string> {
   const lines = markdown.split('\n')
+  const openRe = new RegExp(`^(\\s*)\`\`\`\\s*${lang}\\s*$`, 'i')
   let i = 0
   while (i < lines.length) {
-    const open = /^(\s*)```\s*mermaid\s*$/i.exec(lines[i])
+    const open = openRe.exec(lines[i])
     if (!open) { i++; continue }
 
     let close = -1
@@ -76,20 +90,42 @@ export async function replaceMermaidFences(
     if (close < 0) break
 
     const code = lines.slice(i + 1, close).join('\n')
-    let svg: string | null = null
+    let image: string | DiagramImage | null = null
     try {
-      svg = await renderSvg(code)
+      image = await renderImage(code)
     } catch {
-      svg = null
+      image = null
     }
-    if (svg && svg.trim()) {
-      lines.splice(i, close - i + 1, `${open[1]}![Mermaid diagram](${svgToDataUrl(svg)})`)
+    const src = typeof image === 'string' ? image : image?.src
+    const width = typeof image === 'string' ? undefined : image?.width
+    if (src && src.trim()) {
+      const url = src.trim().startsWith('data:') ? src : svgToDataUrl(src)
+      const replacement = width && width > 0
+        ? `<img src="${url}" width="${Math.round(width)}">`
+        : `![${alt}](${url})`
+      lines.splice(i, close - i + 1, `${open[1]}${replacement}`)
       i += 1
     } else {
       i = close + 1
     }
   }
   return lines.join('\n')
+}
+
+/** 把每个 ```mermaid 围栏替换成图片（SVG 字符串 / data URL / 带宽度对象）。 */
+export function replaceMermaidFences(
+  markdown: string,
+  renderImage: RenderDiagramImage,
+): Promise<string> {
+  return replaceFences(markdown, 'mermaid', 'Mermaid diagram', renderImage)
+}
+
+/** 把每个 ```markmap 围栏替换成图片（DOCX 侧传 NoteMark 管线的 PNG + 显示宽度）。 */
+export function replaceMarkmapFences(
+  markdown: string,
+  renderImage: RenderDiagramImage,
+): Promise<string> {
+  return replaceFences(markdown, 'markmap', 'Markmap', renderImage)
 }
 
 /**
@@ -138,11 +174,12 @@ export function normalizeAlertTitles(markdown: string): string {
   return out.join('\n')
 }
 
-/** 导出 DOCX 前的完整预处理：目录 → TOC 域标记；Mermaid → 图片（行内扩展由 Rust 统一转换） */
+/** 导出 DOCX 前的完整预处理：目录 → TOC 域标记；Mermaid / Markmap → 图片（行内扩展由 Rust 统一转换） */
 export async function prepareMarkdownForDocx(
   markdown: string,
-  renderMermaid?: (code: string) => Promise<string | null>,
+  renderMermaid?: RenderDiagramImage,
   tocMaxLevel = DEFAULT_DOCX_TOC_MAX_LEVEL,
+  renderMarkmap?: RenderDiagramImage,
 ): Promise<string> {
   // 输入法 NBSP 兜底：Rust 侧直接解析 Markdown，`- [ ]\u00a0...` 会被当成普通列表。
   markdown = normalizeMarkdownMarkers(markdown)
@@ -157,6 +194,7 @@ export async function prepareMarkdownForDocx(
   // `inline_markers_to_html` 是唯一实现。前端再写一套规则曾导致预览已修好、
   // 导出的 DOCX 仍按旧规则把 `64K~512K、0~20` 与 `[^1]` 误判成下标/上标。
   if (renderMermaid) out = await replaceMermaidFences(out, renderMermaid)
+  if (renderMarkmap) out = await replaceMarkmapFences(out, renderMarkmap)
   return out
 }
 
@@ -167,14 +205,15 @@ export async function prepareMarkdownForDocx(
  * 注释标记转换；只处理两类缺少 Pandoc 等价能力会明显丢效果的内容：
  *   · 显式 `[toc]` → `--toc` 参数 + 原位标记；Pandoc 先生成完整 TOC，
  *     Rust 侧再把整个 TOC 内容控件移动到标记处
- *   · Mermaid → SVG 图片，失败时仍保留原代码块
+ *   · Mermaid / Markmap → 图片，失败时仍保留原代码块
  */
 export async function prepareMarkdownForPandoc(
   markdown: string,
-  renderMermaid?: (code: string) => Promise<string | null>,
+  renderMermaid?: RenderDiagramImage,
   // Pandoc 与内置 DOCX 的目录默认都收 1-3 级。这里必须用同一口径判断是否
   // 真能生成条目，避免只有 H4-H6 时生成空目录。
   tocMaxLevel = DEFAULT_DOCX_TOC_MAX_LEVEL,
+  renderMarkmap?: RenderDiagramImage,
 ): Promise<{ markdown: string; includeToc: boolean }> {
   const md = new MarkdownIt({ html: true })
   // Pandoc --standalone 会把 YAML title / author / date 自动写进最终 DOCX。
@@ -189,6 +228,7 @@ export async function prepareMarkdownForPandoc(
     includeToc ? pandocTocMarkerBlock() : '',
   )
   if (renderMermaid) out = await replaceMermaidFences(out, renderMermaid)
+  if (renderMarkmap) out = await replaceMarkmapFences(out, renderMarkmap)
   return { markdown: out, includeToc }
 }
 

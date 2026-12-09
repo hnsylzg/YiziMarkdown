@@ -115,6 +115,40 @@ try {
   assert(initial.overlays === 1 && initial.slots >= 1, `iframe 覆盖层/槽不对：overlay=${initial.overlays} slot=${initial.slots}`)
   console.log(`[smoke] 打开：标题 ${initial.decorated}/${initial.headings}，表格 ${initial.tables}，iframe ${initial.overlays}`)
 
+  // 列表行的行内标记：展开态必须与标记槽对齐。
+  // 回归背景：列表行用负 text-indent 做悬挂缩进，inline-block 标记槽会继承它，
+  // 展开 `**` / 链接等标记时内容被向左拽走（嵌套越深偏得越多），叠在前面的文字上。
+  const markerLayout = await page.evaluate(() => new Promise((resolve) => {
+    const view = window.view
+    const lines = view.state.doc.toString().split('\n')
+    const lineNo = lines.findIndex((t) => t.includes('列表项 **粗体**')) + 1
+    view.dispatch({ selection: { anchor: view.state.doc.line(lineNo).to } })
+    setTimeout(() => {
+      const lineEl = Array.from(document.querySelectorAll('.cm-line'))
+        .find((el) => (el.textContent || '').includes('列表项'))
+      const spans = lineEl ? Array.from(lineEl.querySelectorAll('.cm-md-hiding-span')) : []
+      resolve(spans.map((s) => {
+        const box = s.getBoundingClientRect()
+        const range = document.createRange()
+        range.selectNodeContents(s)
+        const text = range.getBoundingClientRect()
+        return {
+          text: s.textContent,
+          textIndent: getComputedStyle(s).textIndent,
+          boxWidth: box.width,
+          delta: Math.round(text.left - box.left),
+        }
+      }))
+    }, 300)
+  }))
+  assert(markerLayout.length === 2, `列表标记 span 数量不对：${markerLayout.length}`)
+  for (const m of markerLayout) {
+    assert(m.textIndent === '0px', `列表标记继承了悬挂缩进：text-indent=${m.textIndent}（${m.text}）`)
+    assert(m.boxWidth > 0, `列表标记槽宽度为 0（${m.text}）`)
+    assert(Math.abs(m.delta) <= 1, `列表标记错位 ${m.delta}px（${m.text}）`)
+  }
+  console.log(`[smoke] 列表标记对齐：${markerLayout.map((m) => `${m.text} Δ${m.delta}px`).join('，')}`)
+
   // 等本地 fixture 加载完成，再挂标记与 load 监听（区分「元素重建」和「reload」）。
   await page.waitForTimeout(800)
   await page.evaluate(() => {

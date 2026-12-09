@@ -9,6 +9,7 @@
  */
 import type MarkdownIt from 'markdown-it'
 import { readThemePalette, type ThemePalette } from '../lib/themePalette.ts'
+import { readDiagramSource, rememberDiagramSource } from '../lib/diagramSource.ts'
 
 let lib: any = null
 let view: any = null
@@ -87,6 +88,29 @@ function markmapOptions() {
 
 type DiagramAlign = 'left' | 'center'
 
+/**
+ * markmap 的尺寸规则（实时栏与 HTML/PDF 导出共用）：
+ *  · 宽度放得下时不放大；
+ *  · 超宽时等比缩到容器宽度；
+ *  · 高度随内容自然增长（不压进固定视口）。
+ * 返回的 x/y 是内容左上角在视口里的落点。
+ */
+export function fitMarkmapToWidth(
+  contentWidth: number,
+  contentHeight: number,
+  viewportWidth: number,
+  align: DiagramAlign = 'left',
+  pad = 8,
+): { scale: number; height: number; x: number; y: number } {
+  const cw = Math.max(1, contentWidth)
+  const ch = Math.max(1, contentHeight)
+  const vw = Math.max(1, viewportWidth)
+  const scale = Math.min(1, (vw - pad * 2) / cw)
+  const height = Math.max(80, Math.round(ch * scale + pad * 2))
+  const x = align === 'left' ? pad : Math.max(pad, (vw - cw * scale) / 2)
+  return { scale, height, x, y: pad }
+}
+
 /** 读取当前图表对齐设置；未设置时回到原有行为（左对齐）。 */
 function readDiagramAlign(el?: Element | null): DiagramAlign {
   if (typeof document === 'undefined') return 'left'
@@ -159,14 +183,17 @@ export async function setMarkmapScale(mm: any, scale: number): Promise<void> {
 
 /** 预览 / 阅读 / 演示：把容器里所有 .markmap 占位块渲染成 SVG。 */
 export async function postRenderMarkmap(container: HTMLElement, palette?: ThemePalette): Promise<void> {
-  // 只选围栏生成的占位块：渲染后的 <svg class="markmap"> 没有 data-source，
-  // 不能把它当成新的占位块再渲染一次。
-  const els = Array.from(container.querySelectorAll<HTMLElement>('.markmap[data-source]'))
+  // 不按 data-source 选：DOMPurify 的 SAFE_FOR_XML 会丢掉含 `-->` 的属性，
+  // 但围栏生成的占位 div 仍在（渲染后的 svg.markmap 用 :not(svg) 排除，
+  // 已渲染过的块靠 data-markmap-rendered 跳过）。
+  const els = Array.from(container.querySelectorAll<HTMLElement>('.markmap:not(svg)'))
     .filter((el) => !el.dataset.markmapRendered)
   if (!els.length) return
   for (const el of els) {
-    const code = el.getAttribute('data-source') || el.textContent || ''
+    const code = readDiagramSource(el)
     if (!code.trim()) continue
+    // 清空 textContent 之前先记住源码，供重新渲染 / 导出使用。
+    rememberDiagramSource(el, code)
     el.dataset.markmapRendered = '1'
     const sourceText = code
     el.textContent = ''
@@ -198,20 +225,14 @@ export async function fitLiveMarkmapHeight(el: HTMLElement, svg: SVGSVGElement, 
     svg.setAttribute('width', String(width))
     svg.style.width = `${width}px`
   }
-  const contentW = Math.max(1, rect.x2 - rect.x1)
-  const contentH = Math.max(1, rect.y2 - rect.y1)
-  const pad = 8
-  const scale = Math.min(1, (width - pad * 2) / contentW)
-  const height = Math.max(80, Math.round(contentH * scale + pad * 2))
-  el.style.height = `${height}px`
-  svg.setAttribute('height', String(height))
-  svg.style.height = `${height}px`
+  const fit = fitMarkmapToWidth(rect.x2 - rect.x1, rect.y2 - rect.y1, width, readDiagramAlign(el))
+  el.style.height = `${fit.height}px`
+  svg.setAttribute('height', String(fit.height))
+  svg.style.height = `${fit.height}px`
   // 水平对齐由设置决定：left 贴左，center 居中；垂直始终从顶部开始（高度已自适应）。
-  const align = readDiagramAlign(el)
-  const x = align === 'left' ? pad : Math.max(pad, (width - contentW * scale) / 2)
   mm.g?.attr?.(
     'transform',
-    `translate(${x - rect.x1 * scale},${pad - rect.y1 * scale}) scale(${scale})`,
+    `translate(${fit.x - rect.x1 * fit.scale},${fit.y - rect.y1 * fit.scale}) scale(${fit.scale})`,
   )
   await nextFrame()
 }
@@ -232,27 +253,109 @@ export async function renderMarkmapInto(el: HTMLElement, code: string, palette?:
 
 /**
  * HTML / PDF 导出：返回自带样式与主题变量的 SVG 字符串。
- * Markmap 的节点用 foreignObject 排版，HTML/PDF 可用；DOCX/PPTX（resvg）
- * 不支持 foreignObject，走普通代码块回退。
+ * Markmap 的节点用 foreignObject 排版，浏览器可以正常显示。
  */
 export async function renderMarkmapSvgForHtml(code: string, palette: ThemePalette): Promise<string | null> {
   if (!(await ensureMarkmap()) || !view || !transformer) return null
+  const width = 900
   const host = document.createElement('div')
-  host.style.cssText = 'position:fixed;left:-10000px;top:0;width:900px;height:360px;overflow:hidden;pointer-events:none'
+  host.style.cssText = `position:fixed;left:-10000px;top:0;width:${width}px;height:360px;overflow:hidden;pointer-events:none`
   document.body.appendChild(host)
   try {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg') as SVGSVGElement
     svg.setAttribute('class', 'markmap')
-    svg.style.width = '900px'
+    svg.style.width = `${width}px`
     svg.style.height = '360px'
     host.appendChild(svg)
-    await drawMarkmap(svg, code, palette, readDiagramAlign(host))
+    const align = readDiagramAlign(host)
+    const mm = await drawMarkmap(svg, code, palette, align)
+    // drawMarkmap 的 fit() 会同时受宽度和高度约束：高图被压进 360px，导出后
+    // 比可视化栏小一大截。导出与实时栏用同一套规则：只按宽度适配、高度随内容
+    // 增长；viewBox 让导出页按容器宽度等比缩放（否则窄容器会裁切而不是缩放）。
+    const rect = mm?.state?.rect
+    if (rect) {
+      const fit = fitMarkmapToWidth(rect.x2 - rect.x1, rect.y2 - rect.y1, width, align)
+      svg.setAttribute('width', String(width))
+      svg.setAttribute('height', String(fit.height))
+      svg.style.width = `${width}px`
+      svg.style.height = `${fit.height}px`
+      svg.setAttribute('viewBox', `0 0 ${width} ${fit.height}`)
+      mm.g?.attr?.(
+        'transform',
+        `translate(${fit.x - rect.x1 * fit.scale},${fit.y - rect.y1 * fit.scale}) scale(${fit.scale})`,
+      )
+      await nextFrame()
+    }
     return svg.outerHTML
   } catch (e) {
     console.error('[markmap] export failed:', e)
     return null
   } finally {
     host.remove()
+  }
+}
+
+/** NoteMark 式 DOCX 主题：经典布局 + 白纸 palette 的颜色 token。 */
+export function markmapThemeTokens(
+  baseTokens: Record<string, string>,
+  palette: ThemePalette,
+): Record<string, string> {
+  return {
+    ...baseTokens,
+    'mm-text': palette.text,
+    'mm-bg': '#ffffff',
+    'mm-toggle-bg': '#ffffff',
+    'mm-link': palette.accent,
+    'mm-code-bg': palette.surface,
+    'mm-code-text': palette.text,
+    'mm-mark-bg': palette.surface,
+  }
+}
+
+/**
+ * DOCX 导出（参考 NoteMark）：@markmap/parse + @markmap/render 生成**纯文本 SVG**
+ * （节点用 <text>，没有 foreignObject），配色写进主题 token。
+ * 调用方再按正文宽度栅格化成 PNG 嵌入 Word（见 lib/svgRaster.ts）。
+ */
+export async function renderMarkmapSvgForDocx(
+  code: string,
+  palette: ThemePalette,
+): Promise<string | null> {
+  if (!code.trim()) return null
+  try {
+    const [parseModule, render] = await Promise.all([
+      import('@markmap/parse'),
+      import('@markmap/render'),
+    ])
+    const parsed = parseModule.parse(code)
+    const baseTheme = render.createClassicTheme()
+    const ctx = document.createElement('canvas').getContext('2d')
+    const theme = {
+      ...baseTheme,
+      tokens: markmapThemeTokens(baseTheme.tokens, palette),
+      font: {
+        ...baseTheme.font,
+        family: palette.fontFamily || baseTheme.font.family,
+        size: 16,
+        lineHeight: 20,
+      },
+      codeFontFamily: palette.fontMono || baseTheme.codeFontFamily,
+    }
+    const resolved = render.resolveRenderOptions(
+      {
+        measurer: ctx ? render.createCanvasMeasurer(ctx) : render.approximateMeasurer,
+        theme,
+        layout: render.treeLayout,
+        plugins: render.defaultContentPlugins,
+      },
+      {},
+    )
+    const result = await render.renderTreeAsync(parsed.root, resolved.options)
+    // 白底由栅格化时铺；这里输出透明背景，避免 Word 里多出一块主题底色。
+    return render.toSVGString(result, { background: false, colorScheme: 'light' })
+  } catch (e) {
+    console.error('[markmap] DOCX render failed:', e)
+    return null
   }
 }
 

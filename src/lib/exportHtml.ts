@@ -74,6 +74,36 @@ const BRAND_URL =
   'https://md.yizigpt.com/?utm_source=html_export&utm_medium=document&utm_campaign=shared_doc'
 
 /**
+ * 导出成品的代码块 / 行内代码统一成**可视化栏**（CodeMirror live）的外观。
+ *
+ * 导出读的是始终挂载的隐藏 PreviewPane（旧预览）的 DOM，而主题 CSS 里的
+ * `.editor-content.theme-x pre { … }` 是旧预览的代码块外观：主题外框、玻璃
+ * 阴影、pre + code 双层内边距……与可视化栏不是同一套。可视化栏的代码块走
+ * `--code-*` 令牌（见 globals.css 的 .cm-live-block--code），所以这里把成品
+ * 拉回同一套令牌：底色 --code-block-bg、圆角 --radius-md、无边框/阴影、
+ * code 内边距 0.8em 1em、字号 0.9em；行内代码用 --code-inline-*。
+ *
+ * 规则必须放在主题 / 用户 CSS **之后**，且带 !important —— 主题选择器
+ * （`.editor-content.theme-x pre`、`.dark …`）特异性高于这里，只有后置的
+ * !important 才能保证所有预设主题与用户导入主题都一致。
+ */
+const CODE_CSS = [
+  '.editor-content pre{background:var(--code-block-bg)!important;border:0!important;box-shadow:none!important;border-radius:var(--radius-md)!important;padding:2px 0!important;overflow:hidden!important;font-size:1em!important}',
+  '.editor-content pre code{display:block;font-family:var(--font-mono)!important;font-style:normal!important;background:transparent!important;border:0!important;box-shadow:none!important;border-radius:0!important;padding:0.8em 1em!important;font-size:0.9em!important;line-height:1.4!important;color:var(--editor-text)!important;overflow-x:auto!important}',
+  '.editor-content :not(pre) > code{font-family:var(--font-mono)!important;background:var(--code-inline-bg)!important;color:var(--code-inline-fg)!important;border:0!important;box-shadow:none!important;border-radius:3px!important;padding:0 0.2em!important;font-size:1em!important}',
+].join('')
+
+/**
+ * 导出 markmap：高度随内容自然增长，宽度跟随正文列等比缩放。
+ * 全局的 `.markmap { height:360px }` 是预览占位盒的固定高度，导出时必须解开，
+ * 否则高图会被裁在 360px 里；打印版没有 export-reader.css，规则要一起带上。
+ */
+const MARKMAP_CSS = [
+  '.editor-content .markmap{height:auto!important}',
+  '.editor-content .markmap svg{max-width:100%!important;height:auto!important}',
+].join('')
+
+/**
  * 打印版：A4 / 18mm 页边距，与 Rust 侧 PrintToPdf 的 PrintSettings 对齐。
  * 打印时强制白纸 + 去掉屏幕版外壳，搜索/品牌/工具栏不会进入 PDF。
  */
@@ -82,6 +112,9 @@ const PRINT_CSS = [
   'html,body{height:auto!important;overflow:visible!important;background:#fff!important;color:var(--editor-text);-webkit-print-color-adjust:exact;print-color-adjust:exact}',
   '.editor-content{padding:0!important;max-width:none!important;margin:0!important;height:auto!important;background:none!important;border:none!important;box-shadow:none!important;outline:none!important;border-radius:0!important}',
   '.code-block-actions,.code-block-lang,.code-block-lang-input{display:none!important}',
+  CODE_CSS,
+  MARKMAP_CSS,
+  // 折行规则必须排在 CODE_CSS 之后：纸面上没有横向滚动条，长行一律折行。
   '.editor-content pre,.editor-content pre code{overflow:visible!important;white-space:pre-wrap!important;overflow-wrap:anywhere}',
   '.editor-content h1,.editor-content h2,.editor-content h3,.editor-content h4,.editor-content h5,.editor-content h6{break-after:avoid;page-break-after:avoid;break-inside:avoid}',
   '.editor-content pre,.editor-content table,.editor-content blockquote,.editor-content figure,.editor-content img,.editor-content .katex-display{break-inside:avoid;page-break-inside:avoid}',
@@ -96,6 +129,8 @@ const SCREEN_CSS = [
   // 目录当前章节：把关键样式再放进最后的 SCREEN_CSS，避免 ?inline CSS 在 dev HMR
   // 下没有刷新时，脚本已经加了 is-active 类但页面上看不到任何高亮。
   '.export-toc a.is-active{background:var(--editor-hover)!important;background:color-mix(in srgb,var(--editor-accent) 12%,var(--editor-hover))!important;color:var(--editor-text)!important;font-weight:500!important;box-shadow:inset 2px 0 0 var(--editor-accent)!important}',
+  CODE_CSS,
+  MARKMAP_CSS,
 ].join('')
 
 const ICON_SEARCH =

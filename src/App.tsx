@@ -61,7 +61,9 @@ import { collectCodeHighlights } from './lib/docxCodeHighlight'
 import { prepareMarkdownForDocx, prepareMarkdownForPandoc, DOCX_TOC_MARKER } from './lib/docxPrepare'
 import { buildDocxLayout } from './lib/docxLayout'
 import { renderMermaidSvgForExport, renderMermaidSvgForHtml } from './renderers/mermaid'
-import { renderMarkmapSvgForHtml } from './renderers/markmap'
+import { renderMarkmapSvgForHtml, renderMarkmapSvgForDocx } from './renderers/markmap'
+import { readDiagramSource } from './lib/diagramSource'
+import { svgToPngDataUrl, svgToPngDataUrlSized } from './lib/svgRaster'
 import { readThemePalette, type ThemePalette } from './lib/themePalette'
 import { buildExportHtml as buildExportDocumentHtml } from './lib/exportHtml'
 import { sanitizeExportedPreviewHtml } from './lib/exportSanitize'
@@ -2216,7 +2218,7 @@ function App() {
       body.classList.toggle('dark', bodyDark)
 
       for (const el of blocks) {
-        const code = el.getAttribute('data-source') || ''
+        const code = readDiagramSource(el)
         if (!code.trim()) continue
         if (print) {
           const svg = await renderMermaidSvgForHtml(code, lightPalette)
@@ -2234,9 +2236,9 @@ function App() {
 
       // Markmap 思维导图：同 Mermaid 一样是渲染时烘进去的颜色，
       // HTML 导出同时给亮/暗两版，PDF 固定亮色版。
-      const markmapBlocks = Array.from(host.querySelectorAll<HTMLElement>('.markmap[data-source]'))
+      const markmapBlocks = Array.from(host.querySelectorAll<HTMLElement>('.markmap:not(svg)'))
       for (const el of markmapBlocks) {
-        const code = el.getAttribute('data-source') || ''
+        const code = readDiagramSource(el)
         if (!code.trim()) continue
         if (print) {
           const svg = await renderMarkmapSvgForHtml(code, lightPalette)
@@ -2414,11 +2416,30 @@ function App() {
           fontMono: mono,
           isDark: false,
         }
+        // Word / WPS 对 Mermaid 的复杂 SVG（内嵌 <style>、CSS 变量）支持不稳定，
+        // 直接在浏览器里栅格化成 PNG；失败时回退 SVG。Markmap 先拍平 foreignObject
+        // 标签（resvg / Word 都会把 HTML 标签整块丢掉），再栅格化。
+        const renderMermaidDocx = async (code: string): Promise<string | null> => {
+          const svg = await renderMermaidSvgForExport(code, docxMermaidPalette, false)
+          if (!svg) return null
+          return (await svgToPngDataUrl(svg)) || svg
+        }
+        const renderMarkmapDocx = async (code: string): Promise<{ src: string; width?: number } | null> => {
+          const svg = await renderMarkmapSvgForDocx(code, docxMermaidPalette)
+          if (!svg) return null
+          // NoteMark 的尺寸策略：按正文宽度 / 70% 页高封顶，且只缩不放；
+          // 逻辑宽度通过 <img width> 传给 Word，PNG 用 4× 保证打印清晰。
+          const png = await svgToPngDataUrlSized(svg, { maxWidth: 589, maxHeight: 651, scale: 4 })
+          if (png) return { src: png.dataUrl, width: png.width }
+          return { src: svg }
+        }
         if (docxOptions?.engine === 'pandoc') {
-          // Pandoc 自己解析 Markdown；只把 Mermaid 预渲染成图片，并让 [toc] 走 --toc。
+          // Pandoc 自己解析 Markdown；只把 Mermaid / Markmap 预渲染成图片，并让 [toc] 走 --toc。
           const pandocDoc = await prepareMarkdownForPandoc(
             tab.content,
-            (code) => renderMermaidSvgForExport(code, docxMermaidPalette, false),
+            renderMermaidDocx,
+            undefined,
+            renderMarkmapDocx,
           )
           tocIncluded = pandocDoc.includeToc
           const pandocTocTitle = translate(getCurrentLang(), 'docx.tocTitle')
@@ -2444,11 +2465,12 @@ function App() {
           }
           // DOCX 只能读 Markdown：先把预览里已经「不是 Markdown」的内容落回可解析形式
           //   · [toc] → DOCX_TOC_MARKER（Rust 侧输出真正的 TOC 域）
-          //   · ```mermaid → SVG data URL（白底 palette，Rust 转 PNG/SVG 嵌入）
+          //   · ```mermaid / ```markmap → PNG data URL（浏览器栅格化，白底 palette）
           const docxMd = await prepareMarkdownForDocx(
             tab.content,
-            (code) => renderMermaidSvgForExport(code, docxMermaidPalette, false),
+            renderMermaidDocx,
             docxLayout.toc.maxLevel,
+            renderMarkmapDocx,
           )
           tocIncluded = docxMd.includes(DOCX_TOC_MARKER)
           // 用 invokeTauriOrThrow：导出失败必须抛错显示，不能吞错假装成功
@@ -2512,7 +2534,7 @@ function App() {
           const clone = contentEl.cloneNode(true) as HTMLElement
           const mermaidEls = Array.from(clone.querySelectorAll<HTMLElement>('.mermaid'))
           for (const el of mermaidEls) {
-            const code = el.getAttribute('data-source') || el.textContent || ''
+            const code = readDiagramSource(el)
             if (!code.trim()) continue
             try {
               const svg = await renderMermaidSvgForExport(code, paperPalette, false)
