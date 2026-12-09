@@ -65,7 +65,6 @@ import { renderMarkmapSvgForHtml, renderMarkmapSvgForDocx } from './renderers/ma
 import { readDiagramSource } from './lib/diagramSource'
 import { svgToPngDataUrl, svgToPngDataUrlSized } from './lib/svgRaster'
 import { readThemePalette, type ThemePalette } from './lib/themePalette'
-import { buildExportHtml as buildExportDocumentHtml } from './lib/exportHtml'
 import { sanitizeExportedPreviewHtml } from './lib/exportSanitize'
 import { parseEpub, EpubOpenError, type EpubBookSource } from './lib/epubReader'
 import { isEpubPath } from './lib/epubPath'
@@ -2267,6 +2266,9 @@ function App() {
 
     const rawBodyHtml = (opts?.bodyHtml ?? contentEl?.innerHTML) || ''
     const bodyHtml = await prepareMermaidForExport(rawBodyHtml, !!opts?.print)
+
+    // 导出文档的拼装规则只在真正导出/打印时才需要，按需加载以缩小首屏主包。
+    const { buildExportHtml: buildExportDocumentHtml } = await import('./lib/exportHtml')
 
     return buildExportDocumentHtml({
       css: {
