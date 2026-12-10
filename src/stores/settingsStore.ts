@@ -304,8 +304,8 @@ export const useSettingsStore = create<SettingsState>()(
 
       // 光标
       cursorStyle: 'text',
-      diagramAlign: 'theme',
-      imageAlign: 'theme',
+      diagramAlign: 'center',
+      imageAlign: 'center',
       mouseSpotlight: true,
 
       // 外观
@@ -458,7 +458,8 @@ export const useSettingsStore = create<SettingsState>()(
       // v33: 阅读模式隐藏「书卷翻页」动画（三端观感差）—— 旧存档里的 readerAnim=flip 回退到默认
       // v34: 默认正文字号 16→15、行高 1.5→1.6（只迁移仍等于旧默认值的设置）
       // v35: 图表/公式与图片对齐方式 diagramAlign / imageAlign（theme = 跟随主题，center = 强制居中）
-      version: 35,
+      // v36: 两者默认改为居中；仍等于旧默认 theme 的存档一起迁移（与 v34 字号迁移同口径）
+      version: 36,
       migrate: (persisted: unknown, persistedVersion: number) => {
         // 自动迁移旧字体栈到 MiSans 方案
         const oldFont = "'DengXian', 'Microsoft YaHei', 'Noto Sans SC', system-ui, sans-serif"
@@ -474,12 +475,18 @@ export const useSettingsStore = create<SettingsState>()(
             if (state.previewFontSize === 16) state.previewFontSize = DEFAULT_EDITOR_FONT_SIZE
             if (state.previewLineHeight === 1.5) state.previewLineHeight = DEFAULT_EDITOR_LINE_HEIGHT
           }
-          // v35：图表/公式与图片对齐（旧存档没有该字段 ⇒ 跟随主题）
+          // v35：图表/公式与图片对齐（旧存档没有该字段 ⇒ 居中，当前默认）
           if (state.diagramAlign !== 'theme' && state.diagramAlign !== 'center') {
-            state.diagramAlign = 'theme'
+            state.diagramAlign = 'center'
           }
           if (state.imageAlign !== 'theme' && state.imageAlign !== 'center') {
-            state.imageAlign = 'theme'
+            state.imageAlign = 'center'
+          }
+          // v36：默认改为居中。旧默认值 theme 与「用户主动取消勾选」无法区分，
+          // 按 v34 字号迁移的口径，仍等于旧默认的存档一起迁移。
+          if (fromVersion < 36) {
+            if (state.diagramAlign === 'theme') state.diagramAlign = 'center'
+            if (state.imageAlign === 'theme') state.imageAlign = 'center'
           }
           // v16：光标默认改为原生；旧版本的 bold 是旧默认，统一迁移一次。
           if (fromVersion < 16) state.cursorStyle = 'text'

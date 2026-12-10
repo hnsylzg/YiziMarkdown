@@ -113,8 +113,8 @@ const DEFAULTS_EDITOR = {
   previewLineHeight: DEFAULT_EDITOR_LINE_HEIGHT,
   showLineNumbers: true, wordWrap: true,
   cursorStyle: 'text' as const, mouseSpotlight: true,
-  diagramAlign: 'theme' as const,
-  imageAlign: 'theme' as const,
+  diagramAlign: 'center' as const,
+  imageAlign: 'center' as const,
 }
 
 interface SettingsModalProps {
