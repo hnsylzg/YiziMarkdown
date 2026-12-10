@@ -185,6 +185,11 @@
   --code-block-bg: color-mix(in srgb, var(--editor-text) 5%, var(--editor-surface));
   --code-selection-bg: rgba(0, 0, 0, 0.1);
   --code-active-line: rgba(0, 0, 0, 0.06);
+  /* 代码块专用的叠加色：按**代码块自己的**底色选浅/深（运行时打
+     html.code-block-on-dark，见 themeLoader.syncCodeBlockTone），
+     不能沿用页面的 --code-selection-bg —— forest 亮色模式下代码块仍是深青底。 */
+  --code-block-selection-bg: rgba(0, 0, 0, 0.1);
+  --code-block-active-line: rgba(0, 0, 0, 0.06);
   --code-search-match: rgba(255, 213, 0, 0.3);
   --code-search-match-border: rgba(255, 213, 0, 0.6);
   --code-search-active: rgba(255, 150, 0, 0.4);
@@ -343,6 +348,13 @@
   --live-workspace-bg: color-mix(in srgb, #000 42%, var(--editor-bg));
   --live-page-border: color-mix(in srgb, var(--editor-text) 14%, transparent);
   --live-page-shadow: 0 1px 3px rgba(0, 0, 0, 0.35), 0 18px 44px rgba(0, 0, 0, 0.45);
+}
+
+/* 代码块底色偏暗时（运行时按 --code-block-bg 的亮度打标）：
+   块内的选区 / 当前行改用浅色叠加，与应用整体明暗无关。 */
+:root.code-block-on-dark {
+  --code-block-selection-bg: rgba(255, 255, 255, 0.18);
+  --code-block-active-line: rgba(255, 255, 255, 0.08);
 }
 
 /* ---- 不支持 color-mix() 的引擎兜底（macOS 12 的 WKWebView 实测是 WebKit 15.6）----
@@ -1133,6 +1145,18 @@ a {
 *:not(.cm-editor)::-moz-selection {
   background-color: var(--editor-selection-bg);
   color: var(--editor-text);
+}
+
+/* 代码块内的原生选区：底色跟随代码块自身明暗，文字颜色继承块内文字
+   （不要再压成正文色 —— 深色代码块上会变成深字浅底、或深字深底）。 */
+.editor-content pre::selection,
+.editor-content pre ::selection,
+.cm-live-block--code::selection,
+.cm-live-block--code ::selection {
+  background-color: var(--code-block-selection-bg);
+  /* 不要用 inherit：::selection 里的 inherit 取的是父级的选区色，
+     深色代码块上仍会变回正文深色；currentColor 才是元素自身的文字色。 */
+  color: currentColor;
 }
 
 /* ===== 焦点样式 ===== */

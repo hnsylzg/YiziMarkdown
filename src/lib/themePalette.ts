@@ -34,6 +34,56 @@ const FALLBACK: ThemePalette = {
   isDark: false,
 }
 
+/**
+ * 判断一个（可半透明的）颜色合成到 backdrop 后是否偏暗。
+ *
+ * 0.179 是 WCAG 意义上「黑字与白字的对比度相等」的亮度分界点：
+ * 比它暗的底上叠浅色、比它亮的底上叠深色，才能都看清。
+ * 用于代码块：代码块底色可能与页面整体明暗相反（forest 亮色模式下
+ * 代码块仍是深青底），块内的选区 / 当前行不能直接沿用页面的叠加色。
+ */
+export function isDarkBackground(color: string, backdrop = '#ffffff'): boolean {
+  const fg = parseRgba(color)
+  if (!fg) return false
+  const bg = parseRgba(backdrop) || { r: 255, g: 255, b: 255, a: 1 }
+  const a = fg.a
+  const r = fg.r * a + bg.r * (1 - a)
+  const g = fg.g * a + bg.g * (1 - a)
+  const b = fg.b * a + bg.b * (1 - a)
+  const lum = (v: number) => {
+    const s = Math.max(0, Math.min(255, v)) / 255
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4)
+  }
+  return 0.2126 * lum(r) + 0.7152 * lum(g) + 0.0722 * lum(b) < 0.179
+}
+
+/**
+ * 当前主题的代码块底色是否为深色。
+ *
+ * 主题只给 CSS 变量，颜色可能是 `color-mix()` / `var()` 链，必须让浏览器
+ * 在真实 DOM 里解析；半透明的代码底要先合成到页面底色上再判断亮度。
+ */
+export function isCodeBlockBackgroundDark(): boolean {
+  if (typeof document === 'undefined' || !document.body) return false
+  const win = document.defaultView
+  if (!win) return false
+  const probe = document.createElement('span')
+  probe.style.cssText = 'position:absolute;left:-9999px;top:0;width:0;height:0;visibility:hidden'
+  document.body.appendChild(probe)
+  const read = (name: string, fallback: string): string => {
+    probe.style.backgroundColor = ''
+    probe.style.backgroundColor = `var(${name}, ${fallback})`
+    const v = win.getComputedStyle(probe).backgroundColor
+    return v && v !== 'transparent' && v !== 'rgba(0, 0, 0, 0)' ? v : fallback
+  }
+  try {
+    const page = read('--editor-bg', '#ffffff')
+    return isDarkBackground(read('--code-block-bg', page), page)
+  } finally {
+    probe.remove()
+  }
+}
+
 export function parseRgba(input: string): Rgba | null {
   const v = (input || '').trim().toLowerCase()
   if (!v) return null

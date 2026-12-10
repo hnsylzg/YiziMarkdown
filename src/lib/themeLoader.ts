@@ -15,9 +15,24 @@ import { THEME_CSS_STYLE_ID, USER_CSS_STYLE_ID, retargetThemeCss, normalizeUserC
 import { DEFAULT_THEME } from './themeOrder'
 import { registerThemeCss } from './themeColorMix'
 import { syncLiveThemeTokens } from './liveThemeTokens'
+import { isCodeBlockBackgroundDark } from './themePalette'
 
 /** 合成主题 id：内容 = 基底主题 + user.css（见模块头注释） */
 export const CUSTOM_THEME = 'custom'
+
+/**
+ * 代码块底色的明暗标记。
+ *
+ * 代码块的颜色不跟着页面明暗走：forest 亮色模式下代码块是深青底，而
+ * 暗色主题也可能有浅色代码块。块内的选区 / 当前行需要按**代码块自己**
+ * 的底色选浅色或深色叠加，这里把判断结果写到 `<html>` 的
+ * `code-block-on-dark` 根类，CSS 再用它切换 `--code-block-*` 令牌。
+ *
+ * 主题 CSS 异步注入、`.dark` 也会单独切换，所以提交主题和切换明暗后都要调用。
+ */
+export function syncCodeBlockTone(): void {
+  document.documentElement.classList.toggle('code-block-on-dark', isCodeBlockBackgroundDark())
+}
 
 /** 写入（或移除）一个 `<style>`；始终 append 到 head 末尾，保证排在既有样式之后 */
 function setStyle(id: string, css: string): void {
@@ -91,6 +106,9 @@ export function commitThemeStyles(prepared: PreparedThemeStyles): void {
   // 主题的标题对齐/字重、粗体字重同步到实时栏（实时标题不是真 <h1>，
   // `**粗体**` 也不是真 <strong>，主题的元素规则命中不了）。
   syncLiveThemeTokens(prepared.theme)
+
+  // 代码块底色可能与应用明暗相反：按实际底色决定块内叠加色（见 syncCodeBlockTone）。
+  syncCodeBlockTone()
 
   // 主题/用户 CSS 落位完成：通知依赖 computed 主题色的渲染器（Mermaid 等）重新取色。
   if (typeof window !== 'undefined') window.dispatchEvent(new Event('yizi-theme-css-ready'))

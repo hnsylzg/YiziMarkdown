@@ -42,13 +42,13 @@ test('把预览正文元素的内联样式带到导出正文（字号/行高/列
 test('主题类同时落在 html 与 body 上（主题选择器两种写法都能命中）', () => {
   const html = buildExportHtml({ ...base })
   assert.match(html, /<html class="theme-tech dark"/)
-  assert.match(html, /<body class="theme-tech dark">/)
+  assert.match(html, /<body id="yizi-export-doc" class="theme-tech dark">/)
 })
 
 test('目录边框开关关闭时，导出文档带上 toc-frame-off', () => {
   const html = buildExportHtml({ ...base, tocFrame: false })
   assert.match(html, /<html class="theme-tech dark toc-frame-off"/)
-  assert.match(html, /<body class="theme-tech dark toc-frame-off">/)
+  assert.match(html, /<body id="yizi-export-doc" class="theme-tech dark toc-frame-off">/)
   // 不传 / true 时保持主题默认带框
   const on = buildExportHtml({ ...base, tocFrame: true })
   assert.doesNotMatch(on, /toc-frame-off/)
@@ -57,7 +57,7 @@ test('目录边框开关关闭时，导出文档带上 toc-frame-off', () => {
 test('代码块行号开关会带到导出文档的根类', () => {
   const html = buildExportHtml({ ...base, codeBlockLineNumbers: true })
   assert.match(html, /<html class="theme-tech dark code-block-line-numbers"/)
-  assert.match(html, /<body class="theme-tech dark code-block-line-numbers">/)
+  assert.match(html, /<body id="yizi-export-doc" class="theme-tech dark code-block-line-numbers">/)
   const off = buildExportHtml({ ...base, codeBlockLineNumbers: false })
   assert.doesNotMatch(off, /code-block-line-numbers/)
 })
@@ -65,9 +65,9 @@ test('代码块行号开关会带到导出文档的根类', () => {
 test('打印时去掉 dark 类：暗色主题按主题自己的亮色配色导出（与 Word 一致）', () => {
   const html = buildExportHtml({ ...base, print: true })
   assert.match(html, /<html class="theme-tech"/)
-  assert.match(html, /<body class="theme-tech">/)
+  assert.match(html, /<body id="yizi-export-doc" class="theme-tech">/)
   assert.doesNotMatch(html, /<html class="theme-tech dark"/)
-  assert.doesNotMatch(html, /<body class="theme-tech dark">/)
+  assert.doesNotMatch(html, /<body id="yizi-export-doc" class="theme-tech dark">/)
 })
 
 // ---------- 打印样式（PDF） ----------
@@ -95,6 +95,18 @@ test('打印一律白底：亮色主题不铺主题底色，暗色主题也不�
 test('打印用 A4 + 18mm 页边距，与 Rust 侧 PrintSettings 保持一致', () => {
   const html = buildExportHtml({ ...base, print: true })
   assert.match(html, /@page\{size:A4;margin:18mm\}/)
+})
+
+test('打印时把图表与图片封顶到版心宽度，避免整篇文档被缩小适配', () => {
+  const html = buildExportHtml({ ...base, print: true })
+  // 比版心宽的 SVG（Mermaid 自然宽度常上千 px）会触发 Chromium/WebView2 的
+  // “缩放以适应页面”：正文 15px 会印成 8pt。图表/图片必须先 max-width:100%。
+  assert.match(
+    html,
+    /#yizi-export-doc \.editor-content \.mermaid svg,#yizi-export-doc \.editor-content \.markmap svg,#yizi-export-doc \.editor-content img\{max-width:100%!important;height:auto!important\}/,
+  )
+  // 屏幕版不注入打印规则
+  assert.doesNotMatch(buildExportHtml({ ...base }), /\.mermaid svg,#yizi-export-doc/)
 })
 
 test('打印有分页保护：标题不落页尾、代码/表格/公式不跨页断开', () => {
@@ -192,40 +204,55 @@ function cssRule(html: string, selector: string): string {
   return m[0]
 }
 
-test('PDF 与 HTML 的代码块都重置成可视化栏外观', () => {
+test('PDF 与 HTML 的代码块都重置成可视化栏外观（字号跟随设置）', () => {
+  const scope = '#yizi-export-doc'
   for (const print of [true, false]) {
     const html = buildExportHtml({ ...base, print })
-    const pre = cssRule(html, '.editor-content pre')
+    const pre = cssRule(html, `${scope} pre`)
     assert.match(pre, /background:var\(--code-block-bg\)!important/)
     assert.match(pre, /border:0!important/)
     assert.match(pre, /box-shadow:none!important/)
     assert.match(pre, /border-radius:var\(--radius-md\)!important/)
-    // prose 会把 pre 缩到 0.888889em；不拉回 1em，code 的 0.9em 会比可视化栏小一号
+    // 字号基准 = 设置里的预览字号（1em），不引入主题自定义代码字号
     assert.match(pre, /font-size:1em!important/)
-    const code = cssRule(html, '.editor-content pre code')
+    const code = cssRule(html, `${scope} pre code`)
     assert.match(code, /background:transparent!important/)
     assert.match(code, /padding:0\.8em 1em!important/)
-    assert.match(code, /font-size:0\.9em!important/)
+    assert.match(code, /font-size:1em!important/)
     // 可视化栏的代码块行高来自 CodeMirror scroller 的 1.4，不是正文行高
     assert.match(code, /line-height:1\.4!important/)
+    assert.match(html, new RegExp(`<body id="yizi-export-doc"`), '导出文档缺少作用域 ID')
+  }
+})
+
+test('代码块文字颜色交给主题：不强制正文色（forest 等深色代码底主题）', () => {
+  for (const print of [true, false]) {
+    const html = buildExportHtml({ ...base, print })
+    const preCode = cssRule(html, '#yizi-export-doc pre code')
+    // forest 亮色主题的代码块是深青底 + 浅色字；导出若强制 --editor-text（深灰），
+    // 就会深字压深底。文字色由主题的 pre / pre code 规则决定，缺省由 hljs 兜底。
+    assert.doesNotMatch(preCode, /color:/)
+    // 底色仍锁定主题令牌，保证与可视化栏一致
+    assert.match(cssRule(html, '#yizi-export-doc pre'), /background:var\(--code-block-bg\)!important/)
   }
 })
 
 test('行内代码也回到可视化栏的令牌配色（强调色、极淡底、无描边）', () => {
   const html = buildExportHtml({ ...base })
-  const rule = cssRule(html, '.editor-content :not(pre) > code')
+  const rule = cssRule(html, '#yizi-export-doc :not(pre) > code')
   assert.match(rule, /background:var\(--code-inline-bg\)!important/)
   assert.match(rule, /color:var\(--code-inline-fg\)!important/)
   assert.match(rule, /border:0!important/)
   assert.match(rule, /box-shadow:none!important/)
   assert.match(rule, /padding:0 0\.2em!important/)
+  assert.match(rule, /font-size:1em!important/)
 })
 
 test('代码块覆盖排在主题与用户 CSS 之后，任何主题都压得住', () => {
   const html = buildExportHtml({ ...base })
   const theme = html.indexOf('/* theme */')
   const user = html.indexOf('/* user */')
-  const code = html.search(/\.editor-content pre\{/)
+  const code = html.search(/#yizi-export-doc pre\{/)
   assert.ok(theme >= 0 && user >= 0, '主题 / 用户 CSS 没有内联进导出')
   assert.ok(code > user, `代码块规则不在用户 CSS 之后：code=${code} user=${user}`)
 })

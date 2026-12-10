@@ -11,7 +11,7 @@
  */
 
 import { EXPORT_SCREEN_SCRIPT } from './exportHtmlScript.ts'
-import { EXPORT_CODE_CSS, EXPORT_MARKMAP_CSS } from './exportFidelityCss.ts'
+import { EXPORT_CODE_CSS, EXPORT_DOC_ID, EXPORT_MARKMAP_CSS } from './exportFidelityCss.ts'
 
 export interface ExportOutlineItem {
   level: number
@@ -22,7 +22,7 @@ export interface ExportOutlineItem {
 export interface ExportDocInput {
   /** 完整文档样式（预览同源：同一份 id 的样式元素） */
   css: {
-    /** globals.css（含 Tailwind prose / 编辑器排版） */
+    /** globals.css（含 Tailwind prose / 编辑器排版）+ 语法高亮 hljs-theme.css */
     base: string
     /** KaTeX（字体已内联，避免外部资源） */
     math: string
@@ -82,6 +82,12 @@ const PRINT_CSS = [
   '@page{size:A4;margin:18mm}',
   'html,body{height:auto!important;overflow:visible!important;background:#fff!important;color:var(--editor-text);-webkit-print-color-adjust:exact;print-color-adjust:exact}',
   '.editor-content{padding:0!important;max-width:none!important;margin:0!important;height:auto!important;background:none!important;border:none!important;box-shadow:none!important;outline:none!important;border-radius:0!important}',
+  // 纸面版心只有 ~657px（A4 去 18mm 页边距）：只要有一个元素比版心宽，
+  // Chromium / WebView2 就会把**整篇文档**缩小来适配（15px 正文印出来只有 8pt），
+  // 而不是单独裁掉那个元素。Mermaid 按自然宽度输出（packet / kanban / ishikawa
+  // 等经常上千 px），导出的 SVG 又带内联 max-width，必须先封顶到版心宽度。
+  // 图片同理；height:auto 保持宽高比不变形。
+  `#${EXPORT_DOC_ID} .editor-content .mermaid svg,#${EXPORT_DOC_ID} .editor-content .markmap svg,#${EXPORT_DOC_ID} .editor-content img{max-width:100%!important;height:auto!important}`,
   '.code-block-actions,.code-block-lang,.code-block-lang-input{display:none!important}',
   EXPORT_CODE_CSS,
   EXPORT_MARKMAP_CSS,
@@ -250,12 +256,12 @@ export function buildExportHtml(input: ExportDocInput): string {
   const contentHtml = `<div class="${attr(bodyClass)}"${bodyStyle}>${input.bodyHtml}</div>`
 
   if (print) {
-    return `<!DOCTYPE html>${htmlOpen}${head}<body class="${attr(
+    return `<!DOCTYPE html>${htmlOpen}${head}<body id="${EXPORT_DOC_ID}" class="${attr(
       themeClass,
     )}">${contentHtml}</body></html>`
   }
 
-  return `<!DOCTYPE html>${htmlOpen}${head}<body class="${attr(
+  return `<!DOCTYPE html>${htmlOpen}${head}<body id="${EXPORT_DOC_ID}" class="${attr(
     themeClass,
   )}"><div class="export-shell">${tocHtml}<main class="export-main">${contentHtml}${brandHtml}</main></div>${readerbarHtml}${searchHtml}${tocScript}<script>${EXPORT_SCREEN_SCRIPT}</script></body></html>`
 }

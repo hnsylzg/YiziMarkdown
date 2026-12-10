@@ -38,7 +38,7 @@ import { loadPlugin, unloadPlugin, getEnabledExporters, getStartupPluginIds } fr
 import { ensureCoreRenderers } from './renderers/index'
 import { useI18n, translate, getCurrentLang } from './i18n'
 import { refreshThemeCursorVars } from './lib/themeCursor'
-import { prepareThemeStyles, commitThemeStyles } from './lib/themeLoader'
+import { prepareThemeStyles, commitThemeStyles, syncCodeBlockTone } from './lib/themeLoader'
 import { enterFullscreen, prewarmFullscreenPlatform } from './lib/fullscreen'
 import { installThemeColorMixFallback, refreshThemeColorMixFallback } from './lib/themeColorMix'
 import { deriveDocumentTitle } from './lib/docTitle'
@@ -71,6 +71,9 @@ import { parseEpub, EpubOpenError, type EpubBookSource } from './lib/epubReader'
 import { isEpubPath } from './lib/epubPath'
 // 导出 PDF 用的内联样式（globals.css 已包含 Tailwind prose / 编辑器排版；KaTeX 样式保证公式还原）
 import globalsCss from './styles/globals.css?inline'
+// 语法高亮配色（hljs-* → --code-* 令牌）：应用里由 main.tsx 引入，
+// 导出的独立文档必须自己带一份，否则代码块只有底色、没有语法颜色。
+import hljsCss from './styles/hljs-theme.css?inline'
 import exportTocCss from './styles/export-toc.css?inline'
 import exportReaderCss from './styles/export-reader.css?inline'
 import katexCss from 'katex/dist/katex.min.css?inline'
@@ -890,6 +893,8 @@ function App() {
   // 明暗模式 class：与主题切换解耦（主题 class 由 themeLoader 在样式就绪后同步切换）
   useEffect(() => {
     document.documentElement.classList.toggle('dark', isDark)
+    // 代码块底色会随暗色变量变化：重新判断块内该用浅色还是深色叠加。
+    syncCodeBlockTone()
   }, [isDark])
 
   // 平台检测预热：演示 / 阅读进入全屏时要用，提前把 IPC 结果拿到手，别卡在点击那一下
@@ -2276,7 +2281,7 @@ function App() {
 
     return buildExportDocumentHtml({
       css: {
-        base: globalsCss,
+        base: globalsCss + hljsCss,
         math: katexCss,
         theme: themeCss,
         user: userCss,
@@ -2318,7 +2323,7 @@ function App() {
       bodyClass: contentEl?.className || `editor-content prose prose-lg max-w-none theme-${currentTheme}`,
       bodyStyle: contentEl?.getAttribute('style') || '',
       rootStyle: document.documentElement.getAttribute('style') || '',
-      css: { base: globalsCss, math: katexCss, theme: themeCss, user: userCss, outline: exportTocCss },
+      css: { base: globalsCss + hljsCss, math: katexCss, theme: themeCss, user: userCss, outline: exportTocCss },
       theme: currentTheme,
       isDark,
       locale: getCurrentLang(),

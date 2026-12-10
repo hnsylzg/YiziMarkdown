@@ -1899,6 +1899,13 @@ export const liveEditTheme = EditorView.theme({
     backgroundColor: 'var(--code-block-bg)',
     fontFamily: 'var(--font-mono)',
   },
+  // 当前行落在代码块源码里：默认的 .cm-activeLine 会用页面的
+  // --code-active-line 直接**替换**行底色，深色代码块上就变成一条浅色亮带。
+  // 这里保留代码块底色，只叠一层与代码块明暗匹配的高亮（--code-block-active-line）。
+  '.cm-line.cm-md-fenced-line.cm-activeLine': {
+    backgroundColor: 'var(--code-block-bg)',
+    backgroundImage: 'linear-gradient(var(--code-block-active-line), var(--code-block-active-line))',
+  },
   // 点开编辑后露出的源码：补上与渲染态一致的内边距（见 cm-live-edit-pad.ts）。
   // 双写 `.cm-line` 压过编辑主题的 `.cm-line` padding；引用里的源码要在
   // 引用缩进之上再让出 1em，所以按深度补 calc()。

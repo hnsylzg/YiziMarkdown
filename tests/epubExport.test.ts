@@ -56,14 +56,17 @@ async function exportAndReadFiles() {
 }
 
 test('EPUB 样式：代码块使用可视化栏令牌，且排在主题 CSS 之后', async () => {
-  const { styles } = await exportAndReadFiles()
-  const codeRule = styles.indexOf('.editor-content pre{background:var(--code-block-bg)')
+  const { styles, chapter } = await exportAndReadFiles()
+  const scope = '#yizi-export-doc'
+  const codeRule = styles.indexOf(`${scope} pre{background:var(--code-block-bg)`)
   assert.ok(codeRule >= 0, '缺少代码块导出规则')
   assert.ok(styles.indexOf('.editor-content pre{background:red}') < codeRule, '代码块规则必须后置')
-  assert.ok(styles.includes('.editor-content pre code{display:block'), '缺少 code 内层重置')
+  assert.ok(styles.includes(`${scope} pre code{display:block`), '缺少 code 内层重置')
   assert.ok(styles.includes('--code-inline-bg'), '缺少行内代码重置')
   // 电子书里没有可交互的代码块按钮
   assert.ok(styles.includes('.code-block-actions'), '应隐藏代码块动作按钮')
+  // 导出规则挂在专用作用域 ID 上，主题的类选择器（含 !important）压不过它
+  assert.ok(chapter.includes('<body id="yizi-export-doc"'), '章节缺少导出作用域 ID')
 })
 
 test('EPUB 样式：markmap 按阅读页宽度等比缩放', async () => {

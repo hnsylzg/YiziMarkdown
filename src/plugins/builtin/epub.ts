@@ -12,7 +12,7 @@
  * 不直接复用预览的整页 HTML，避免把应用 UI 外壳带进电子书。
  */
 import type { EditorPlugin, PluginExportContext, PluginExportResult, PluginExportWarning } from '../types'
-import { EXPORT_CODE_CSS } from '../../lib/exportFidelityCss.ts'
+import { EXPORT_CODE_CSS, EXPORT_DOC_ID } from '../../lib/exportFidelityCss.ts'
 import { normalizeMermaidSvgSizes } from '../../lib/diagramSizing.ts'
 
 const EPUB_NS = 'http://www.idpf.org/2007/opf'
@@ -457,7 +457,7 @@ function xhtmlPage(
 <title>${escapeXml(title)}</title>
 <link rel="stylesheet" type="text/css" href="styles.css"/>
 </head>
-<body class="${cls}">${body}</body>
+<body id="${EXPORT_DOC_ID}" class="${cls}">${body}</body>
 </html>`
 }
 
